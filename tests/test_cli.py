@@ -2226,7 +2226,7 @@ CLAUDE_TODAY = dt.date(2026, 10, 7)
 
 
 def _claude_config(tmp_path: Path, *, organizations: str | None = None,
-                   chrome: Path | None = None) -> str:
+                   chrome: Path | str | None = None) -> str:
     """Chrome・プロファイル・staging を tmp_path に向けた上書き設定を作り、そのパスを返す。
 
     organizations を省くと、単一スペースの example（corp）・org-a（group）と、
@@ -2347,6 +2347,228 @@ def test_collect_claude_dry_run_names_a_missing_chrome(tmp_path, monkeypatch, ca
     assert _dry_run(config, _claude_input(tmp_path), monkeypatch) == 0
     assert capsys.readouterr().out.splitlines()[0] == (
         f"Chrome: {missing} が見つかりません（claude_export.chrome_path を確認してください）")
+
+
+def test_collect_claude_dry_run_without_a_chrome_setting(tmp_path, monkeypatch, capsys):
+    """Chrome の場所が未設定で見つからない場合も従来の案内を先頭に出す。"""
+    config = _claude_config(tmp_path, chrome="")
+    monkeypatch.setattr(claude_export, "find_chrome", lambda _: None)
+    assert _dry_run(config, _claude_input(tmp_path), monkeypatch) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "Chrome: 見つかりません。claude_export.chrome_path を設定してください"
+    )
+
+
+RECEIPT_TODAY = dt.date(2026, 12, 2)
+
+
+@pytest.fixture
+def receipt_cli(tmp_path, monkeypatch):
+    """領収書の今日とカレントディレクトリを固定し、入力を作らないことを確認する。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(claude_export, "local_today", lambda: RECEIPT_TODAY)
+    yield
+    assert not (tmp_path / "input").exists()
+
+
+@pytest.mark.parametrize(("extra", "message"), [
+    ([], "--month か --date のどちらか一方"),
+    (["--month", "2026-11", "--date", "2026-11-18"], "--month か --date のどちらか一方"),
+    (["--month", "2026-13"], "--month '2026-13' は YYYY-MM 形式"),
+    pytest.param(["--month", "2027-01"], "先の月は指定できません", id="future-month"),
+    (["--date", "2026-02-30"], "実在する日付ではありません"),
+    (["--date", "2026-12-03"], "先の日は指定できません"),
+    (["--timeout", "0"], "--timeout は 1 以上の分数を指定してください"),
+])
+def test_collect_receipt_rejects_invalid_period_or_timeout(receipt_cli, capsys, extra, message):
+    """期間と待機時間の誤りは終了コード 2 で示す。"""
+    with pytest.raises(SystemExit) as exc:
+        main(["collect", "--source", "receipt", "--output-dir", "receipts", *extra])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("output", [[], ["--output-dir", ""]])
+def test_collect_receipt_requires_output_dir(receipt_cli, capsys, output):
+    """保存先には省略時の値を持たず、空の指定も拒む。"""
+    with pytest.raises(SystemExit) as exc:
+        main(["collect", "--source", "receipt", "--month", "2026-11", *output])
+    assert exc.value.code == 2
+    assert "--source receipt では --output-dir が必要です" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [
+    ["--import", "corp"], ["--setup", "corp"], ["--finish-setup", "corp"],
+    ["--login", "corp"], ["--list-orgs", "corp"], ["--check-login"],
+    ["--input-dir", "input"],
+])
+def test_collect_receipt_rejects_inapplicable_options(receipt_cli, capsys, extra):
+    """プロファイル操作・CSV の取り込み・入力先の指定を拒む。"""
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "collect", "--source", "receipt", "--month", "2026-11",
+            "--output-dir", "output", *extra,
+        ])
+    assert exc.value.code == 2
+    assert f"{extra[0]} は --source receipt では使えません" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("source", ["claude", "github", "otel"])
+@pytest.mark.parametrize("extra", [["--date", "2026-11-18"], ["--output-dir", "output"]])
+def test_collect_rejects_receipt_only_options_for_other_sources(capsys, source, extra):
+    """日付と保存先は receipt だけに指定できる。"""
+    with pytest.raises(SystemExit) as exc:
+        main(["collect", "--source", source, "--org", "example", "--month", "2026-11", *extra])
+    assert exc.value.code == 2
+    assert f"{extra[0]} は --source receipt でだけ使えます" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [["--profile", "corp"], ["--keep-browser"], ["--timeout", "1"]])
+def test_collect_github_rejects_derived_browser_options(capsys, extra):
+    """GitHub には専用ブラウザのオプションを指定できない。"""
+    with pytest.raises(SystemExit) as exc:
+        main(["collect", "--source", "github", "--org", "example", "--month", "2026-11", *extra])
+    assert exc.value.code == 2
+    assert f"{extra[0]} は --source claude か receipt でだけ使えます" in capsys.readouterr().err
+
+
+def test_collect_receipt_dry_run_prints_the_plan(receipt_cli, tmp_path, capsys):
+    """対象と保存名をプロファイルごとに表示し、必要なディレクトリは作らない。"""
+    chrome = tmp_path / "chrome-bin"
+    chrome.write_bytes(b"")
+    config = _claude_config(tmp_path, chrome=chrome)
+    profiles = tmp_path / "profiles"
+    (profiles / "group").mkdir(parents=True)
+
+    assert main([
+        "collect", "--source", "receipt", "--dry-run", "--config", config,
+        "--month", "2026-11", "--output-dir", "output",
+    ]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"Chrome: {chrome}",
+        f"staging: {tmp_path / 'exports'}",
+        "期間: 2026-11-01〜2026-11-30",
+        f"保存先: {tmp_path / 'output'}（無ければ配置のときに作る）",
+        (f"profile corp: プロファイル {profiles / 'corp'}"
+         "（未作成。collect --source claude --setup corp が必要）"),
+        f"  example          {CLAUDE_UUID1}  → <日付>_example_<元のファイル名>",
+        f"  example2/main    {CLAUDE_UUID2}  → <日付>_example2-main_<元のファイル名>",
+        f"  example2/second  {CLAUDE_UUID3}  → <日付>_example2-second_<元のファイル名>",
+        f"profile group: プロファイル {profiles / 'group'}",
+        f"  org-a            {CLAUDE_UUID4}  → <日付>_org-a_<元のファイル名>",
+    ]
+    for path in (tmp_path / "output", tmp_path / "exports", profiles / "corp"):
+        assert not path.exists()
+
+
+def test_collect_receipt_dry_run_accepts_current_month(receipt_cli, tmp_path, capsys):
+    """当月の計画を出し、保存先とプロファイルを新規作成しない。"""
+    config = _claude_config(tmp_path)
+    assert main([
+        "collect", "--source", "receipt", "--dry-run", "--config", config,
+        "--month", "2026-12", "--output-dir", "output", "--keep-browser", "--timeout", "1",
+    ]) == 0
+    assert "期間: 2026-12-01〜2026-12-31" in capsys.readouterr().out
+    for name in ("output", "exports", "profiles"):
+        assert not (tmp_path / name).exists()
+
+
+@pytest.mark.parametrize(("selection", "expected"), [
+    (["--org", "example2"], [CLAUDE_UUID2, CLAUDE_UUID3]),
+    (["--profile", "group"], [CLAUDE_UUID4]),
+])
+def test_collect_receipt_dry_run_filters_one_day_plan(
+    receipt_cli, tmp_path, capsys, selection, expected,
+):
+    """日単位の計画を組織やプロファイルで絞り、既存の保存先を表示する。"""
+    config = _claude_config(tmp_path)
+    (tmp_path / "output").mkdir()
+    assert main([
+        "collect", "--source", "receipt", "--dry-run", "--config", config,
+        "--date", "2026-11-18", "--output-dir", "output", *selection,
+    ]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2:4] == ["期間: 2026-11-18", f"保存先: {tmp_path / 'output'}"]
+    assert [line.split()[1] for line in lines if line.startswith("  ")] == expected
+    assert list((tmp_path / "output").iterdir()) == []
+
+
+@pytest.mark.parametrize("single", ["a-b", "A-B"])
+def test_collect_receipt_dry_run_rejects_conflicting_names(receipt_cli, tmp_path, capsys, single):
+    """完全一致と大小文字だけの違いで重なるスペース名はエラーにする。"""
+    config = _claude_config(tmp_path, organizations=(
+        "organizations:\n"
+        f"  {single}:\n"
+        "    claude_export:\n"
+        "      profile: corp\n"
+        f"      org_id: {CLAUDE_UUID1}\n"
+        "  a:\n"
+        "    workspaces:\n"
+        "      b:\n"
+        "        primary: true\n"
+        "        claude_export:\n"
+        "          profile: corp\n"
+        f"          org_id: {CLAUDE_UUID2}\n"
+    ))
+    assert main([
+        "collect", "--source", "receipt", "--dry-run", "--config", config,
+        "--date", "2026-11-18", "--output-dir", "output",
+    ]) == 1
+    assert (
+        f"エラー: {single} と a/b のスペース名が重なります（a-b）"
+        in capsys.readouterr().err
+    )
+    assert not (tmp_path / "output").exists()
+
+
+def test_collect_receipt_dry_run_requires_configured_targets(receipt_cli, tmp_path, capsys):
+    """対象が無いときは CSV と同じ設定案内を出す。"""
+    config = _claude_config(tmp_path, organizations="")
+    assert main([
+        "collect", "--source", "receipt", "--dry-run", "--config", config,
+        "--date", "2026-11-18", "--output-dir", "output",
+    ]) == 1
+    assert "claude_export を設定した組織がありません" in capsys.readouterr().err
+
+
+def test_collect_receipt_dry_run_rejects_unknown_profile(receipt_cli, tmp_path, capsys):
+    """該当するプロファイルが無いときは CSV と同じ案内を出す。"""
+    config = _claude_config(tmp_path)
+    assert main([
+        "collect", "--source", "receipt", "--dry-run", "--config", config,
+        "--date", "2026-11-18", "--output-dir", "output", "--profile", "extra",
+    ]) == 1
+    assert "--profile extra を使う claude_export の対象がありません" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("config_kind", ["configured", "empty", "missing"])
+def test_collect_receipt_without_dry_run_stops_before_loading_config(
+    receipt_cli, tmp_path, monkeypatch, capsys, config_kind,
+):
+    """取得は引数の検査の後に止まり、設定を読まずブラウザを起動しない。"""
+    if config_kind == "missing":
+        config = str(tmp_path / "missing.yaml")
+    else:
+        config = _claude_config(tmp_path, organizations="" if config_kind == "empty" else None)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("領収書の取得で Chrome を起動した")
+
+    monkeypatch.setattr(claude_export, "launch_chrome", unexpected)
+    args = ["collect", "--source", "receipt", "--config", config, "--output-dir", "output"]
+    assert main([*args, "--month", "2026-11"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "collect --source receipt の取得はまだ使えません（--dry-run で計画を表示できます）\n"
+    )
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
+    assert "--month か --date のどちらか一方" in capsys.readouterr().err
+    for name in ("output", "exports", "profiles"):
+        assert not (tmp_path / name).exists()
 
 
 def test_collect_claude_requires_the_opt_in(tmp_path, monkeypatch, capsys):
@@ -3354,6 +3576,9 @@ def test_collect_claude_finish_setup_stops_chrome_and_writes_preferences(claude_
     assert prefs["download"]["prompt_for_download"] is False
     assert prefs["profile"]["content_settings"]["exceptions"]["automatic_downloads"][
         "https://claude.ai:443,*"]["setting"] == 1
+    assert "https://invoice.stripe.com:443,*" not in (
+        prefs["profile"]["content_settings"]["exceptions"]["automatic_downloads"]
+    )
     out = capsys.readouterr().out
     assert "Chrome を終了しました" in out
     assert "プロファイル new の設定を書きました" in out
@@ -5605,11 +5830,14 @@ def test_otel_cli_requires_one_org_and_month(extra, capsys):
     ["--login", "example"], ["--list-orgs", "example"], ["--check-login"],
 ])
 def test_otel_cli_rejects_claude_only_options(extra, capsys):
-    """claude 専用のオプションは既存の文と終了コード2で拒否する。"""
+    """ブラウザ操作のオプションは対象の収集元を示し、終了コード 2 で拒否する。"""
     with pytest.raises(SystemExit) as exc:
         main(["collect", "--source", "otel", "--org", "org-a", "--month", "2026-10", *extra])
     assert exc.value.code == 2
-    assert f"{extra[0]} は --source claude でだけ使えます" in capsys.readouterr().err
+    source = (
+        "claude か receipt" if extra[0] in {"--profile", "--keep-browser", "--timeout"} else "claude"
+    )
+    assert f"{extra[0]} は --source {source} でだけ使えます" in capsys.readouterr().err
 
 
 def test_otel_cli_disabled_org(make_input, tmp_path, monkeypatch, capsys):

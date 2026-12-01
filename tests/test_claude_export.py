@@ -412,6 +412,25 @@ def test_plan_runs_rejects_a_month_it_cannot_fetch():
         plan_runs(TARGETS, month="2026-07", today=TODAY)
 
 
+def test_validate_target_names_rejects_a_reserved_workspace():
+    """CSV の配置と同じ組織名の規則を workspace にも使う。"""
+    with pytest.raises(ValueError, match="summary"):
+        claude_export.validate_target_names(_target("example", "summary"))
+
+
+def test_plan_runs_allows_an_unselected_reserved_org_name():
+    """別の組織を選ぶ CSV 取得の計画は、予約名の組織があっても作れる。"""
+    wanted = _target("example")
+    targets = [_target("summary", org_id=UUID2), wanted]
+    assert plan_runs(targets, month=None, today=TODAY, orgs=["example"])[0].targets == (wanted,)
+
+
+def test_plan_runs_rejects_an_unavailable_month_before_an_unknown_org():
+    """取得できない月と未知の組織を指定したら、先に月の誤りを返す。"""
+    with pytest.raises(ValueError, match="取得できるのは当月と前月だけです"):
+        plan_runs(TARGETS, month="2026-07", today=TODAY, orgs=["org-x"])
+
+
 def test_new_run_id():
     """識別子の時刻は渡されたローカル時刻のまま（UTC へ直さない）。"""
     run = ProfileRun("corp", MODE_PREVIOUS, "2026-09", (TARGETS[0],))
@@ -1394,6 +1413,88 @@ def test_update_preferences_replaces_a_different_permission(tmp_path, existing):
 def test_update_preferences_rejects_an_unexpected_shape(tmp_path):
     with pytest.raises(ValueError, match="download"):
         update_preferences({"download": "x"}, staging_dir=tmp_path, now_chrome_us=NOW_US)
+
+
+RECEIPT_PATTERN = "https://invoice.stripe.com:443,*"
+RECEIPT_ALLOW = {"expiration": "0", "last_modified": str(NOW_US), "model": 0, "setting": 1}
+RECEIPT_WRONG_PERMISSIONS = [
+    pytest.param(dict(RECEIPT_ALLOW, setting=2), id="blocked"),
+    pytest.param(dict(RECEIPT_ALLOW, setting=True), id="boolean-setting"),
+    pytest.param(dict(RECEIPT_ALLOW, model=False), id="boolean-model"),
+    pytest.param({k: v for k, v in RECEIPT_ALLOW.items() if k != "model"}, id="missing-model"),
+    pytest.param(
+        {k: v for k, v in RECEIPT_ALLOW.items() if k != "expiration"}, id="missing-expiration",
+    ),
+    pytest.param(dict(RECEIPT_ALLOW, expiration="1"), id="wrong-expiration"),
+    pytest.param({"last_modified": "1", "setting": 1}, id="chrome-prompt"),
+]
+
+
+def _automatic_downloads_preferences(downloads):
+    return {"profile": {"content_settings": {"exceptions": {"automatic_downloads": downloads}}}}
+
+
+@pytest.mark.parametrize("with_null", [False, True])
+def test_allow_receipt_downloads_creates_permission_and_is_idempotent(with_null):
+    """空または null のプロファイルに許可を書き、同じ許可を再度書かない。"""
+    prefs = {"profile": None} if with_null else {}
+    assert claude_export.allow_receipt_downloads(prefs, now_chrome_us=NOW_US)
+    assert prefs == _automatic_downloads_preferences({RECEIPT_PATTERN: RECEIPT_ALLOW})
+    assert claude_export.receipt_downloads_allowed(prefs)
+    assert not claude_export.allow_receipt_downloads(prefs, now_chrome_us=NOW_US + 1)
+    assert prefs == _automatic_downloads_preferences({RECEIPT_PATTERN: RECEIPT_ALLOW})
+
+
+def test_allow_receipt_downloads_keeps_existing_settings(tmp_path):
+    """CSV の許可・ダウンロード先・ほかのキーに触れない。"""
+    prefs = _automatic_downloads_preferences({"https://example.com:443,*": {"setting": 2}})
+    prefs["browser"] = {"has_seen_welcome_page": True}
+    update_preferences(prefs, staging_dir=tmp_path, now_chrome_us=NOW_US - 1)
+    before = json.loads(json.dumps(prefs))
+    assert claude_export.allow_receipt_downloads(prefs, now_chrome_us=NOW_US)
+    downloads = prefs["profile"]["content_settings"]["exceptions"]["automatic_downloads"]
+    assert downloads.pop(RECEIPT_PATTERN) == RECEIPT_ALLOW
+    assert prefs == before
+
+
+@pytest.mark.parametrize("existing", RECEIPT_WRONG_PERMISSIONS)
+def test_allow_receipt_downloads_replaces_wrong_permission(existing):
+    """書き込み処理の値と違う許可を置き換える。"""
+    downloads = {RECEIPT_PATTERN: existing}
+    prefs = _automatic_downloads_preferences(downloads)
+    assert claude_export.allow_receipt_downloads(prefs, now_chrome_us=NOW_US)
+    assert downloads[RECEIPT_PATTERN] == RECEIPT_ALLOW
+    # == は True と 1・False と 0 を等しくみなすので、型まで比べる判定でも確かめる
+    assert claude_export.receipt_downloads_allowed(prefs)
+
+
+def test_allow_receipt_downloads_rejects_a_non_object_parent():
+    """途中のキーがリストの場合は ValueError にする。"""
+    with pytest.raises(ValueError, match="automatic_downloads"):
+        claude_export.allow_receipt_downloads(
+            _automatic_downloads_preferences([]), now_chrome_us=NOW_US
+        )
+
+
+@pytest.mark.parametrize("existing", RECEIPT_WRONG_PERMISSIONS)
+def test_receipt_downloads_allowed_rejects_wrong_permission(existing):
+    """Chrome の確認で書いた値や、型だけ違う値では準備済みと判定しない。"""
+    assert not claude_export.receipt_downloads_allowed(
+        _automatic_downloads_preferences({RECEIPT_PATTERN: existing})
+    )
+
+
+@pytest.mark.parametrize("prefs", [
+    _automatic_downloads_preferences({}),
+    _automatic_downloads_preferences(None),
+    _automatic_downloads_preferences([]),
+    {"profile": None},
+    {"profile": []},
+    None,
+])
+def test_receipt_downloads_allowed_returns_false_without_an_entry(prefs):
+    """許可が無いかパスの途中が辞書でなければ False を返す。"""
+    assert not claude_export.receipt_downloads_allowed(prefs)
 
 
 def test_write_preferences_backs_up_the_original(tmp_path):

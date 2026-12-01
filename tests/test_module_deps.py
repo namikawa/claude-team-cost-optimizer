@@ -45,6 +45,7 @@ LAYERS = {
     "otel_collect": 15,
     "product_usage": 15,
     "seat_changes": 15,
+    "claude_receipts": 20,
     "config": 20,
     "analyze": 20,
     "decision_v2": 20,

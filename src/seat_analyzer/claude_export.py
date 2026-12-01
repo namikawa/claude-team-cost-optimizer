@@ -339,6 +339,16 @@ def check_target_names(targets: Iterable[ExportTarget]) -> None:
             ) from None
 
 
+def validate_target_names(target: ExportTarget) -> None:
+    """配置先の組織名と workspace 名を分析と同じ規則で検査する。
+
+    パス区切りや予約名で入力ディレクトリの外を指させない。
+    """
+    ingest.validate_org_name(target.org)
+    if target.workspace is not None:
+        ingest.validate_org_name(target.workspace)
+
+
 def plan_runs(
     targets: Sequence[ExportTarget],
     *,
@@ -358,6 +368,19 @@ def plan_runs(
     """
     check_target_names(targets)
     mode, resolved = resolve_mode(month, today)
+    return [
+        ProfileRun(profile=name, mode=mode, month=resolved, targets=members)
+        for name, members in group_targets(targets, orgs=orgs, profile=profile).items()
+    ]
+
+
+def group_targets(
+    targets: Sequence[ExportTarget], *, orgs: Sequence[str] | None, profile: str | None
+) -> dict[str, tuple[ExportTarget, ...]]:
+    """組織・プロファイルで絞り、プロファイルの初出順と対象の記述順を保ってまとめる。
+
+    orgs に claude_export の無い組織名があれば ValueError。名前の検査は呼び出し側で行う。
+    """
     selected = list(targets)
     if orgs:
         known = {target.org for target in targets}
@@ -371,10 +394,7 @@ def plan_runs(
     grouped: dict[str, list[ExportTarget]] = {}
     for target in selected:
         grouped.setdefault(target.profile, []).append(target)
-    return [
-        ProfileRun(profile=name, mode=mode, month=resolved, targets=tuple(members))
-        for name, members in grouped.items()
-    ]
+    return {name: tuple(members) for name, members in grouped.items()}
 
 
 def new_run_id(run: ProfileRun, now: dt.datetime) -> str:
@@ -1187,10 +1207,7 @@ def place_export(
             f"配置するファイル名 {name!r} は使えません（ディレクトリやドライブを含まない"
             "名前が必要です）"
         )
-    # 名前の規則は分析と同じ（パス区切りや予約名で入力ディレクトリの外を指させない）
-    ingest.validate_org_name(target.org)
-    if target.workspace is not None:
-        ingest.validate_org_name(target.workspace)
+    validate_target_names(target)
     base = target_dir(input_dir, target)
     if not base.is_dir():
         command = f"seat-analyzer init-org {target.org}"
@@ -1218,6 +1235,9 @@ def place_export(
 
 # 自動ダウンロードを許可するサイトのパターン（Chrome の content settings の書式）
 _DOWNLOAD_PATTERN = "https://claude.ai:443,*"
+# 同じタブから 2 件目以降の領収書を落とすと、Chrome が確認を出して止める。
+RECEIPT_DOWNLOAD_PATTERN = "https://invoice.stripe.com:443,*"
+_DOWNLOAD_KEYS = ("profile", "content_settings", "exceptions", "automatic_downloads")
 # 許可の内容。last_modified 以外がこの値なら書き換えない（冪等にするため）
 _ALLOW_DOWNLOADS = {"expiration": "0", "model": 0, "setting": 1}
 # Chrome の時刻の起点（1601-01-01）から Unix 時刻の起点までの秒数
@@ -1254,6 +1274,48 @@ def _child(parent: dict, key: str) -> dict:
     return value
 
 
+def _download_permission_matches(current: object) -> bool:
+    return isinstance(current, dict) and all(
+        _same(current.get(key), value) for key, value in _ALLOW_DOWNLOADS.items()
+    )
+
+
+def _allow_downloads(prefs: dict, pattern: str, now_chrome_us: int) -> bool:
+    downloads = prefs
+    for key in _DOWNLOAD_KEYS:
+        downloads = _child(downloads, key)
+    if _download_permission_matches(downloads.get(pattern)):
+        return False
+    downloads[pattern] = {
+        "expiration": _ALLOW_DOWNLOADS["expiration"],
+        "last_modified": str(now_chrome_us),
+        "model": _ALLOW_DOWNLOADS["model"],
+        "setting": _ALLOW_DOWNLOADS["setting"],
+    }
+    return True
+
+
+def allow_receipt_downloads(prefs: dict, *, now_chrome_us: int) -> bool:
+    """領収書のページからの自動ダウンロードだけを許可する。変更があれば True。
+
+    許可の値が同じなら last_modified も保つ。途中のキーは無ければ作り、辞書以外は
+    None を除いて ValueError にする。
+    """
+    return _allow_downloads(prefs, RECEIPT_DOWNLOAD_PATTERN, now_chrome_us)
+
+
+def receipt_downloads_allowed(prefs: object) -> bool:
+    """領収書のダウンロード許可が書き込み処理の設定値と型まで同じかを返す。"""
+    downloads = prefs
+    for key in _DOWNLOAD_KEYS:
+        if not isinstance(downloads, dict):
+            return False
+        downloads = downloads.get(key)
+    return isinstance(downloads, dict) and _download_permission_matches(
+        downloads.get(RECEIPT_DOWNLOAD_PATTERN)
+    )
+
+
 def update_preferences(prefs: dict, *, staging_dir: Path, now_chrome_us: int) -> bool:
     """Preferences の辞書へ、自動ダウンロードの許可とダウンロード先を書く。変更があれば True。
 
@@ -1262,21 +1324,7 @@ def update_preferences(prefs: dict, *, staging_dir: Path, now_chrome_us: int) ->
     setting / model / expiration まで同じなら触らない（last_modified の違いだけで
     書き換えない）。
     """
-    changed = False
-    exceptions = _child(_child(_child(prefs, "profile"), "content_settings"), "exceptions")
-    downloads = _child(exceptions, "automatic_downloads")
-    current = downloads.get(_DOWNLOAD_PATTERN)
-    if not (
-        isinstance(current, dict)
-        and all(_same(current.get(key), value) for key, value in _ALLOW_DOWNLOADS.items())
-    ):
-        downloads[_DOWNLOAD_PATTERN] = {
-            "expiration": _ALLOW_DOWNLOADS["expiration"],
-            "last_modified": str(now_chrome_us),
-            "model": _ALLOW_DOWNLOADS["model"],
-            "setting": _ALLOW_DOWNLOADS["setting"],
-        }
-        changed = True
+    changed = _allow_downloads(prefs, _DOWNLOAD_PATTERN, now_chrome_us)
     download = _child(prefs, "download")
     for key, value in (
         ("prompt_for_download", False),

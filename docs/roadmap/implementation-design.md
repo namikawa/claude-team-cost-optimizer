@@ -1844,7 +1844,8 @@ Chromeの起動前に、ダウンロード先がstagingを指すことに加え�
 `--source claude`の取得と同じで、加えて領収書のページからの自動ダウンロードの許可を確かめる。
 プロファイルの準備（`--setup`・`--finish-setup`・`--login`・`--list-orgs`・`--check-login`）と
 `--import`は`--source claude`でだけ使い、`--source receipt`に付けると終了コード2。`--date`と
-`--output-dir`を`--source receipt`以外に付けても終了コード2。
+`--output-dir`を`--source receipt`以外に付けても終了コード2。領収書は入力ディレクトリを読まないため、
+`--input-dir`を`--source receipt`に付けても終了コード2。
 
 `--source otel`は`organizations.<組織名>.otel`を設定した組織だけで、`--org`は1つ、`--month`は
 必須。BigQuery を`bq` CLI で読んで月の集計を`otel-cache/`へ保存する（§27.3）。終わっていない月は

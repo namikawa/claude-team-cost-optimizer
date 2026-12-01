@@ -7,7 +7,6 @@ import contextlib
 import datetime as dt
 import importlib.metadata
 import os
-import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -19,6 +18,7 @@ from . import (
     analyze,
     calendar_months,
     claude_export,
+    claude_receipts,
     data_quality,
     decision_evidence,
     discussion,
@@ -250,37 +250,48 @@ def main(argv: list[str] | None = None) -> int:
     pcol.add_argument(
         "--org", action="append", metavar="組織名",
         help="対象組織（input/ 直下のディレクトリ名）。github・otel は1組織ずつ指定する（必須）。"
-             "claude は複数指定可で、省略時は claude_export を設定した全組織",
+             "claude・receipt は複数指定可で、省略時は claude_export を設定した全組織",
     )
     pcol.add_argument(
-        "--source", required=True, choices=["github", "claude", "otel"],
+        "--source", required=True, choices=["github", "claude", "otel", "receipt"],
         help="収集元。github は merged PR のメタデータを取得する"
              f"（{WORKSPACE_CONFIG_NAME} の organizations.<組織名>.github_org を"
              "設定した組織のみ）。claude は claude.ai の CSV（メンバー一覧・支出レポート・"
              "Claude Code analytics）を取得する（organizations.<組織名>.claude_export を"
              "設定した組織のみ）。otel は OpenTelemetry の月の集計を取得する"
-             "（organizations.<組織名>.otel を設定した組織のみ）",
+             "（organizations.<組織名>.otel を設定した組織のみ）。"
+             "receipt は請求書の領収書（PDF）を --output-dir へ取得する"
+             "（organizations.<組織名>.claude_export を設定した組織のみ）",
     )
     pcol.add_argument(
         "--month",
-        help="対象月 (YYYY-MM)。github・otel は必須。claude は当月か前月で、省略時は当月",
+        help="対象月 (YYYY-MM)。github・otel は必須。claude は当月か前月で、省略時は当月。"
+             "receipt は --date とどちらか一方",
+    )
+    pcol.add_argument(
+        "--date", metavar="YYYY-MM-DD",
+        help="receipt のみ: 対象日。--month とどちらか一方",
+    )
+    pcol.add_argument(
+        "--output-dir", metavar="フォルダ",
+        help="receipt のみ: 領収書を置くフォルダ（必須。無ければ配置のときに作る）",
     )
     pcol.add_argument(
         "--profile", metavar="名前",
-        help="claude のみ: 使うブラウザのプロファイルで対象を絞る",
+        help="claude・receipt: 使うブラウザのプロファイルで対象を絞る",
     )
     pcol.add_argument(
         "--dry-run", action="store_true",
-        help="claude は取得の計画を表示する（ブラウザを起動しない）。"
+        help="claude・receipt は取得の計画を表示する（ブラウザを起動しない）。"
              "otel は表の定義の確認と読み取り量の見積もりだけを行い、保存しない",
     )
     pcol.add_argument(
         "--keep-browser", action="store_true",
-        help="claude のみ: 取得の後も Chrome を終了させない",
+        help="claude・receipt: 取得の後も Chrome を終了させない",
     )
     pcol.add_argument(
         "--timeout", type=int, metavar="分",
-        help=f"claude のみ: ブラウザの取得を待つ上限（分）。省略時は {WORKSPACE_CONFIG_NAME} の"
+        help=f"claude・receipt: ブラウザの取得を待つ上限（分）。省略時は {WORKSPACE_CONFIG_NAME} の"
              " claude_export.timeout_minutes",
     )
     pcol.add_argument(
@@ -1090,17 +1101,13 @@ def _missing_month_message(org_input: Path, month: str, *, nested: bool) -> str:
     return f"{org_input}/spend/ に {month} のスペンドレポートがありません"
 
 
-# ASCII 数字のみ・全体一致で検証する（`\d` は全角数字にも一致し、`$` は末尾改行を許す）
-_MONTH_RE = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
-
-
 def _validate_month(month: str) -> str:
     """対象月の形式を確かめる（不正なら ValueError）。
 
     対象月は成果物とキャッシュのパスの一部になるため厳密に検証する。検証しないと
     `--month ../<他組織>/<月>` で別組織のファイルを読み書きできてしまう。
     """
-    if not _MONTH_RE.fullmatch(month):
+    if not claude_receipts.MONTH_RE.fullmatch(month):
         raise ValueError(f"対象月の形式が不正です: {month!r}（YYYY-MM 形式で指定してください）")
     return month
 
@@ -1154,6 +1161,9 @@ _CLAUDE_SOLO_FLAGS = {
     "--check-login": frozenset({"--timeout", "--keep-browser"}),
     "--import": frozenset(),
 }
+_CLAUDE_ACTION_FLAGS = (
+    "--import", "--setup", "--finish-setup", "--login", "--list-orgs", "--check-login",
+)
 
 
 def _collect_flags(args: argparse.Namespace) -> dict[str, bool]:
@@ -1161,6 +1171,9 @@ def _collect_flags(args: argparse.Namespace) -> dict[str, bool]:
     return {
         "--org": bool(args.org),
         "--month": args.month is not None,
+        "--date": args.date is not None,
+        "--output-dir": args.output_dir is not None,
+        "--input-dir": args.input_dir is not None,
         "--profile": args.profile is not None,
         "--dry-run": args.dry_run,
         "--keep-browser": args.keep_browser,
@@ -1183,30 +1196,39 @@ def _check_collect_args(parser: argparse.ArgumentParser, args: argparse.Namespac
     できるため止める）。
     """
     given = _collect_flags(args)
-    if args.source == "otel":
-        if not args.org or len(args.org) != 1:
-            parser.error("--source otel では --org を1つだけ指定してください")
-        if args.month is None:
-            parser.error("--source otel では --month が必要です")
-        for flag in ("--profile", "--keep-browser", "--timeout", "--import", "--setup",
-                     "--finish-setup", "--login", "--list-orgs", "--check-login"):
+    if args.source != "receipt":
+        for flag in ("--date", "--output-dir"):
             if given[flag]:
-                parser.error(f"{flag} は --source claude でだけ使えます")
-        return
-    if args.source == "github":
+                parser.error(f"{flag} は --source receipt でだけ使えます")
+    if args.source in {"otel", "github"}:
         if not args.org or len(args.org) != 1:
-            parser.error("--source github では --org を1つだけ指定してください")
+            parser.error(f"--source {args.source} では --org を1つだけ指定してください")
         if args.month is None:
-            parser.error("--source github では --month が必要です")
-        for flag in ("--profile", "--dry-run", "--keep-browser", "--timeout", "--import",
-                     "--setup", "--finish-setup", "--login", "--list-orgs", "--check-login"):
+            parser.error(f"--source {args.source} では --month が必要です")
+        for flag in ("--profile", "--dry-run", "--keep-browser", "--timeout"):
+            if not given[flag]:
+                continue
+            if flag != "--dry-run":
+                parser.error(f"{flag} は --source claude か receipt でだけ使えます")
+            if args.source == "github":
+                parser.error("--dry-run は --source github では使えません")
+        for flag in _CLAUDE_ACTION_FLAGS:
             if given[flag]:
-                if flag == "--dry-run":
-                    parser.error("--dry-run は --source github では使えません")
                 parser.error(f"{flag} は --source claude でだけ使えます")
         return
     if args.timeout is not None and args.timeout < 1:
         parser.error("--timeout は 1 以上の分数を指定してください")
+    if args.source == "receipt":
+        for flag in (*_CLAUDE_ACTION_FLAGS, "--input-dir"):
+            if given[flag]:
+                parser.error(f"{flag} は --source receipt では使えません")
+        if not args.output_dir:
+            parser.error("--source receipt では --output-dir が必要です")
+        try:
+            claude_receipts.resolve_period(args.month, args.date, claude_export.local_today())
+        except ValueError as exc:
+            parser.error(str(exc))
+        return
     solo = [flag for flag in _CLAUDE_SOLO_FLAGS if given[flag]]
     if len(solo) > 1:
         parser.error(f"{solo[0]} と {solo[1]} は同時に指定できません")
@@ -1222,10 +1244,19 @@ def _run_collect(args: argparse.Namespace) -> int:
 
     github の対象は GitHub 分析を有効にした組織だけで、保存するのは merged PR の
     メタデータとコミット（設計書 §7.6）と、そのとき参照できた repository の一覧。claude は
-    `_run_collect_claude`、otel は `_run_collect_otel` が受け持つ。
+    `_run_collect_claude`、otel は `_run_collect_otel`、receipt は `_run_collect_receipt`
+    が受け持つ。
     いずれもレポートは書かず、判定にも影響しない。
     """
+    if args.source == "receipt" and not args.dry_run:
+        print(
+            "collect --source receipt の取得はまだ使えません（--dry-run で計画を表示できます）",
+            file=sys.stderr,
+        )
+        return 1
     cfg = load_config(args.config)
+    if args.source == "receipt":
+        return _run_collect_receipt(args, cfg)
     input_dir = _resolve_dir(args.input_dir, cfg, "input")
     if args.source == "claude":
         return _run_collect_claude(args, cfg, input_dir)
@@ -1394,12 +1425,7 @@ def _run_collect_claude(args: argparse.Namespace, cfg: dict, input_dir: Path) ->
         orgs=args.org, profile=args.profile,
     )
     if not runs:
-        # 組織名の誤りは plan_runs が止めるので、空になるのはプロファイルで絞ったときだけ
-        print(
-            f"--profile {args.profile} を使う claude_export の対象がありません"
-            "（対象組織の claude_export.profile を確認してください）",
-            file=sys.stderr,
-        )
+        _claude_print_no_profile_targets(args.profile)
         return 1
     reason = claude_export.not_ready_reason(
         runs[0].mode, runs[0].month, now=claude_export.utc_now(),
@@ -1439,10 +1465,17 @@ def _claude_print_no_targets() -> None:
     )
 
 
-def _print_claude_plan(
-    runs: list[claude_export.ProfileRun], settings: dict, input_dir: Path
-) -> None:
-    """取得の計画を表示する（手元で確かめるための表示なので、UUID とパスをそのまま出す）。"""
+def _claude_print_no_profile_targets(profile: str) -> None:
+    # 組織名の誤りは plan_runs が止めるので、空になるのはプロファイルで絞ったときだけ
+    print(
+        f"--profile {profile} を使う claude_export の対象がありません"
+        "（対象組織の claude_export.profile を確認してください）",
+        file=sys.stderr,
+    )
+
+
+def _print_plan_environment(settings: dict) -> Path:
+    """計画の冒頭に Chrome と staging の場所を表示し、プロファイルの置き場を返す。"""
     configured = settings["chrome_path"]
     chrome = claude_export.find_chrome(configured)
     if chrome is not None:
@@ -1453,6 +1486,14 @@ def _print_claude_plan(
         print("Chrome: 見つかりません。claude_export.chrome_path を設定してください")
     profiles_dir, staging_dir = _claude_dirs(settings)
     print(f"staging: {staging_dir}")
+    return profiles_dir
+
+
+def _print_claude_plan(
+    runs: list[claude_export.ProfileRun], settings: dict, input_dir: Path
+) -> None:
+    """取得の計画を表示する（手元で確かめるための表示なので、UUID とパスをそのまま出す）。"""
+    profiles_dir = _print_plan_environment(settings)
     width = max(len(target.dir) for run in runs for target in run.targets)
     for run in runs:
         profile_dir = claude_export.profile_path(profiles_dir, run.profile)
@@ -1469,6 +1510,47 @@ def _print_claude_plan(
             print(
                 f"  {target.dir.ljust(width)}  {target.org_id}  {', '.join(target.kinds)}"
                 f"  → {dest}{os.sep}{shown}{os.sep}{note}"
+            )
+
+
+def _run_collect_receipt(args: argparse.Namespace, cfg: dict) -> int:
+    """領収書の取得の計画を表示する（設計書 §14.6）。"""
+    targets = claude_export.gated_targets(cfg["organizations"])
+    if not targets:
+        _claude_print_no_targets()
+        return 1
+    start, end = claude_receipts.resolve_period(args.month, args.date, claude_export.local_today())
+    runs = claude_receipts.plan_runs(
+        targets, start=start, end=end, orgs=args.org, profile=args.profile,
+    )
+    if not runs:
+        _claude_print_no_profile_targets(args.profile)
+        return 1
+    _print_receipt_plan(runs, cfg["claude_export"], Path(args.output_dir).absolute())
+    return 0
+
+
+def _print_receipt_plan(
+    runs: list[claude_receipts.ReceiptRun], settings: dict, output_dir: Path
+) -> None:
+    """期間・保存先と、プロファイルごとの対象・保存名の形を表示する。"""
+    profiles_dir = _print_plan_environment(settings)
+    start, end = runs[0].start, runs[0].end
+    period = str(start) if start == end else f"{start}〜{end}"
+    print(f"期間: {period}")
+    note = "" if output_dir.exists() else "（無ければ配置のときに作る）"
+    print(f"保存先: {output_dir}{note}")
+    width = max(len(target.dir) for run in runs for target in run.targets)
+    for run in runs:
+        profile_dir = claude_export.profile_path(profiles_dir, run.profile)
+        state = "" if profile_dir.is_dir() else (
+            f"（未作成。collect --source claude --setup {run.profile} が必要）"
+        )
+        print(f"profile {run.profile}: プロファイル {profile_dir}{state}")
+        for target in run.targets:
+            print(
+                f"  {target.dir.ljust(width)}  {target.org_id}"
+                f"  → <日付>_{claude_receipts.space_name(target)}_<元のファイル名>"
             )
 
 
