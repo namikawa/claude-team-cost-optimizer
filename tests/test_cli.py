@@ -3058,6 +3058,32 @@ def test_collect_claude_runs_each_profile_in_turn(claude_env, capsys):
             "実行してください") in captured.err
 
 
+def test_collect_claude_places_partial_run_and_continues_with_another_profile(claude_env, capsys):
+    """未実施の理由を出し、取得済みのCSVを配置して別プロファイルも実行する。"""
+    env = claude_env
+    _write_preferences(env.profiles / "group", env.staging)
+    skipped = "not processed after Claude Code download did not start"
+    env.ext.outcomes = {
+        ("example", "code"): {"ok": False, "reason": "download did not start"},
+        **{(rel, kind): {"ok": False, "reason": skipped}
+           for rel in ("example2/main", "example2/second") for kind in CLAUDE_KIND_DIRS},
+    }
+    assert _collect_claude(env) == 1
+    assert [spec["run_id"].split("-")[0] for spec in env.ext.specs] == ["corp", "group"]
+    out = capsys.readouterr().out
+    assert "失敗: example code download did not start" in out
+    for rel in ("example2/main", "example2/second"):
+        for kind in CLAUDE_KIND_DIRS:
+            assert f"失敗: {rel} {kind} {skipped}" in out
+            assert not _placed(env, rel, kind).exists()
+    assert "配置 2 件・失敗 7 件" in out
+    assert "配置 1 件・失敗 0 件" in out
+    assert not _placed(env, "example", "code").exists()
+    assert _placed(env, "example", "members").is_file()
+    assert _placed(env, "example", "spend").is_file()
+    assert _placed(env, "org-a", "spend").is_file()
+
+
 def test_collect_claude_shows_progress_while_waiting(claude_env, capsys):
     env = claude_env
     env.ext.manifest = "later"

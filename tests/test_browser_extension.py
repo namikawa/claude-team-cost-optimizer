@@ -213,14 +213,20 @@ def test_json_names_are_specified_without_shared_routing():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node が無い環境では動作モックを検査しない")
-def test_json_download_behavior_with_real_extension_functions():
-    """本番関数で既知 ID の待機、別件との分離、保存先、全終了経路の後片付けを検査する。"""
+def test_download_behavior_with_real_extension_functions():
+    """本番関数で JSON の既知 ID、CSV の一度だけの取得と未開始時の停止を検査する。"""
     proc = subprocess.run(
         ["node", str(Path(__file__).with_name("browser_extension_downloads.cjs")), str(EXT)],
         capture_output=True, text=True, check=False, timeout=15,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert len(json.loads(proc.stdout)["passed"]) == 18
+    result = json.loads(proc.stdout)
+    assert len(result["passed"]) == 18
+    assert set(result["csvPassed"]) == {"not_started", "not_finished", "slow_start", "trigger_error"}
+    assert set(result["exportRunPassed"]) == {
+        "code_not_started", "code_not_finished", "code_plain_error", "members_not_started", "spend_not_started",
+        "code_not_started_and_remove_failed", "code_only_remove_failed",
+    }
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node が無い環境では動作モックを検査しない")

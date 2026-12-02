@@ -8,7 +8,7 @@ BACKLOG 項目1の判断材料を集め、JSON保存修正の回帰を確かめ�
 
 `scripts/download_probe.py` は新しい一時ディレクトリに `extension/`、`profile/`、`downloads/`、`results/` を分けて作る。既存のプロファイルと入力・レポートは使わない。ブラウザーは起動しない。
 
-`run.js` から `trackDownload`、`waitUntil`、`exportWith`、`saveJson`、`WAIT`、`sleep`、`basename` を原文抽出する。抽出が一意でなければ止まる。`background.js` はバイト一致でコピーし、別の worker から読み込む。元ソースと各抽出部分の SHA-256 は `probe.json` と結果に残す。検証側は `runId` と `log` を提供し、tracker に渡す既知ID（`known_id`）と Promise の完了を観測する。Chrome のダウンロードAPIは置き換えず、ファイル名決定のlistenerも追加しない。
+`run.js` から `trackDownload`、`downloadError`、`exportWith`、`saveJson`、`WAIT`、`sleep`、`basename`、`errorText` を原文抽出する。抽出が一意でなければ止まる。`background.js` はバイト一致でコピーし、別の worker から読み込む。元ソースと各抽出部分の SHA-256 は `probe.json` と結果に残す。検証側は `runId` とログの記録先を提供し、tracker に渡す既知ID（`known_id`）と Promise の完了を観測する。Chrome のダウンロードAPIは置き換えず、ファイル名決定のlistenerも追加しない。
 
 拡張の権限は `downloads`、`storage`、`tabs`、`scripting`、ホストは `127.0.0.1` のみ。Cookie権限、コンテンツスクリプト、実サイトへの接続はない。ダウンロードの主体は合成ページのリンクで、専用Chrome上の通常のダウンロードイベントを観測する。実際の claude.ai の URL・referrer・認証・画面操作の成立は証明しない。
 
@@ -57,12 +57,12 @@ node --check <root>/extension/worker.js
 | overwrite | 同一JSONパスへ異なるマーカーを2回保存 | 2回とも同一パスで完了し、実ファイルは第2マーカー、連番の別名がないか |
 | same | 同originの別タブから無関係CSVを先に要求 | 同じURL・referrerでも最初の別件をtrackerが受けるか、別件もprefixへ入るか |
 | foreign | 別ポートのoriginから無関係CSVを先に要求 | URL・referrerのoriginが異なる別件でも追跡・振り分けされるか |
-| late | 最初の応答を6.5秒遅延、1秒で再試行、その後の取得の応答を5秒遅延 | 再試行完了から3秒の後処理を超えた元CSVが次のprefixへ入るか、次取得が元CSVのIDで完了するか |
+| late | 初回応答を10秒遅らせ、保存完了後に次の取得を開始 | 遅い初回の要求が1件だけで、初回と次の取得がそれぞれ意図したCSVで完了するか |
 | json_1〜3 | JSON保存とページCSVを並行して3回 | JSONのknown/返却IDと保存完了、並行CSVがJSON用prefixへ入らずdownloads直下に届くか |
 
-`same` は同一URLの第1応答に `UNRELATED`、第2応答に `TARGET` を入れ、ダウンロード名にも区別を付ける。`foreign` も同じ応答順を使う。`late` は最初が `LATE_FIRST`、再試行が `RETRY`、次取得が `TARGET` で、3件とも同名にして上書きを観測する。後続の正常な上書きで先行データが見えなくなる場合があるため、最終内容だけで判定せずIDとURLの時系列も見る。
+`same` は同一URLの第1応答に `UNRELATED`、第2応答に `TARGET` を入れ、ダウンロード名にも区別を付ける。`foreign` も同じ応答順を使う。現行の `late` は初回が `LATE_FIRST`、次取得が `TARGET`。同名のCSVを異なるprefixに保存する。後続の正常な上書きで先行データが見えなくなる場合があるため、最終内容だけで判定せずIDとURLの時系列も見る。
 
-各群の後にサーバの予定応答とダウンロードの終了を待つ。正常系と上書きのAPI観測は完了パスも検査し、不一致や失敗、終了待ちの時間切れは後続を停止する。元コードの待機上限は変更しない。遅着ケースの再試行間隔だけは `exportWith` の既存引数で1秒を指定し、本番の3秒後処理はそのまま使う。
+各群の後にサーバの予定応答とダウンロードの終了を待つ。正常系と上書きのAPI観測は完了パスも検査し、不一致や失敗、終了待ちの時間切れは後続を停止する。元コードの待機上限は変更しない。遅着ケースでは、初回と次の取得で合成ページのダウンロードリンクを各1回クリックする。
 
 6. 「記録完了」は受入成功を意味せず、実ファイル確認前は「受入未判定」と表示する。リポジトリ直下で専用downloadsの内容を採取し、機械判定する。
 
@@ -86,7 +86,7 @@ node --check <root>/extension/worker.js
 
 実機は `cases[].trackers[].returned.id/url/filename` と `known_id`、`cases[].downloads` を比較する。ページ取得の対象IDは対象URLまたは `target_` の名前を持つダウンロードから特定し、JSONの対象IDは `known_id` とする。修正前の記録は `adopted_id` を使う。`late` の第2 tracker が `mode=late` のURLを返した場合、予定した次取得の `mode=next` を受けていない。`created` のイベント順とroutingの切替、サーバの応答終了、実ファイルのマーカーを合わせて誤配置と上書きを判定する。
 
-結果はケースごとに「再現」「未再現」「条件未成立」「未確認」を記す。要求順だけではChromeの `onCreated` 順を保証しない。`late` は、最初と再試行の両要求がサーバへ届き、最初の要求に `connection_closed` がなく、遅着CSVの `onCreated` が `next_export_start` より後になることを成立条件とする。最初の遅延要求が応答前から `onCreated` になって再試行が発生しなかった場合や、次取得へ切り替わる前に遅着CSVが到着した場合は「条件未成立」。条件が成立して取り違えを観測しなかった場合が「未再現」。リンクには空の `download` 属性を付け、同originでは遅延応答をページ遷移にしない。ファイル名はサーバの `Content-Disposition` に任せる。タイミングに依存するJSON競合は3回で起きなくても安全の証明にはならない。実機未実施のケースはモック結果で埋めない。
+結果はケースごとに「再現」「未再現」「条件未成立」「未確認」を記す。要求順だけではChromeの `onCreated` 順を保証しない。現行の `late` では `chrome_live.json` の該当ケースの `single_click` が true なら、サーバーに届いた初回・次取得の要求が各1件で、両方の tracker が期待したURLを返した。`chrome_files.json` で各prefixの保存内容も確認する。以下の2026-10の記録は、自動で押し直す当時のコードで得た結果である。リンクには空の `download` 属性を付け、同originでは遅延応答をページ遷移にしない。ファイル名はサーバの `Content-Disposition` に任せる。タイミングに依存するJSON競合は3回で起きなくても安全の証明にはならない。実機未実施のケースはモック結果で埋めない。
 
 実行記録にはOS、Chrome版（`chrome://version/`）、Node版、元ソースのハッシュ、正常系の成否、群ごとの判定と該当ID・パス・マーカーを添える。Chrome版はuserAgentに細部が出ない場合があるため画面の値を残す。
 
@@ -183,7 +183,20 @@ background.js 3d0d0c516747bd6495a767b1ac763cf6f56e313d1ce79d7248eb0d232aa92a6f
 
 CSVの既知問題は残り、sameは対象13に対して12、foreignは対象15に対して14の `UNRELATED` を採用した。lateの次取得も対象18に対して17の `LATE_FIRST` を採用した。JSON受入成功をCSV対策の完了とは扱わない。実サービスでの発生頻度や、JSONの危険な先行順の実機成立は引き続き未確認。
 
-CSVの先着採用・再試行方式は今回の対象外で、上記same・foreign・lateの問題は残る。対象操作とダウンロードを一意に対応付ける方法を実サービスで調べてから方式を確定する。CSVの方式調査は別段階で未着手。実サービスでの再現や頻度、JSONの危険な順序の実機成立も引き続き未確認。
+この時点のJSON修正ではCSVの先着採用・再試行方式を変更しなかった。その後、Claude CodeのCSVの自動の押し直しを廃止した。別タブ先着の扱いは引き続き課題である。
+
+## CSVの自動再クリック廃止後の結果（2026-12-03）
+
+Chrome for Testing 158.0.8127.91（macOS）で合成ページのリンクからCSVを取得した。自動再クリックの廃止後と、取得と後処理がともに失敗したときの修正後に、それぞれ新しいプロファイルで同じ検証を実行した。`chrome_live.json` に記録されたソースの SHA-256 と、`late` で tracker が返したダウンロードIDを示す。
+
+| 実行 | `run.js` 全体 | 抽出した `exportWith` | ID（初回 → 次取得） |
+| --- | --- | --- | --- |
+| 自動再クリック廃止後 | `011c273b4af00a8ae0d8c42eebbf711c229c440e1cb47be22c71abdf63069cd5` | `a07f1a725b3e3c3a0c0a4508d5c89db397ce3b065b0e6ba2d38cc0d7812f29e9` | 9 → 10 |
+| 後処理の修正後 | `752ea7e802eea5efd4e671a82c6cacae7b274033786b0936887bc9742da36fef` | `93b3c9449a6ed45447c2142c807c6759c5b3217ad6971652ed6d11167ae74e81` | 9 → 10 |
+
+両方の実行で `background.js` の SHA-256 は `3d0d0c516747bd6495a767b1ac763cf6f56e313d1ce79d7248eb0d232aa92a6f`。初回の応答を10秒、次の応答を5秒遅らせた。サーバーに届いた要求はそれぞれ1件で、`single_click` は true だった。保存したCSVの中身も `late/first/` のID 9は `LATE_FIRST`、`late/next/` のID 10は `TARGET` に一致した（パスの実行固有の接頭辞は省略）。JSONの受入判定は両回とも11項目すべて成功した。
+
+Claude Code のボタン操作の回数は、Node.js v26.13.1で本番の `exportCode` と模擬時計を使って検証した。旧来の8秒を過ぎてからダウンロードが始まる場合も、120秒以内に始まらない場合も、ボタン操作は1回だった。未開始の時間切れと保存先設定の解除失敗が重なるケースでは、後続の組織への切替もCSV取得も行わず、元の失敗理由、解除エラー、未実施の項目が最終結果に残った。開始後の時間切れ、メンバー一覧・支出レポートの未開始、Claude Code のボタン操作のエラーでは後続の取得に進んだ。
 
 ## 終了方法
 
