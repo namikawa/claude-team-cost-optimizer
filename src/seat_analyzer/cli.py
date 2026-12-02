@@ -1248,12 +1248,6 @@ def _run_collect(args: argparse.Namespace) -> int:
     が受け持つ。
     いずれもレポートは書かず、判定にも影響しない。
     """
-    if args.source == "receipt" and not args.dry_run:
-        print(
-            "collect --source receipt の取得はまだ使えません（--dry-run で計画を表示できます）",
-            file=sys.stderr,
-        )
-        return 1
     cfg = load_config(args.config)
     if args.source == "receipt":
         return _run_collect_receipt(args, cfg)
@@ -1514,7 +1508,7 @@ def _print_claude_plan(
 
 
 def _run_collect_receipt(args: argparse.Namespace, cfg: dict) -> int:
-    """領収書の取得の計画を表示する（設計書 §14.6）。"""
+    """領収書の取得を計画し、プロファイルごとに実行する（設計書 §14.6）。"""
     targets = claude_export.gated_targets(cfg["organizations"])
     if not targets:
         _claude_print_no_targets()
@@ -1526,8 +1520,32 @@ def _run_collect_receipt(args: argparse.Namespace, cfg: dict) -> int:
     if not runs:
         _claude_print_no_profile_targets(args.profile)
         return 1
-    _print_receipt_plan(runs, cfg["claude_export"], Path(args.output_dir).absolute())
-    return 0
+    settings = cfg["claude_export"]
+    output_dir = Path(args.output_dir).absolute()
+    if args.dry_run:
+        _print_receipt_plan(runs, settings, output_dir)
+        return 0
+    chrome = _claude_chrome(settings)
+    if chrome is None:
+        return 1
+    profiles_dir, staging_dir = _claude_dirs(settings)
+    print(_receipt_period_line(start, end))
+    print(f"保存先: {output_dir}")
+    timeout_minutes = args.timeout or settings["timeout_minutes"]
+    succeeded = True
+    for run in runs:
+        ok = _receipt_collect_run(
+            run, chrome, profiles_dir, staging_dir, output_dir,
+            timeout_minutes=timeout_minutes, keep_browser=args.keep_browser,
+            warning_days=settings["login_warning_days"],
+        )
+        succeeded = succeeded and ok
+    return 0 if succeeded else 1
+
+
+def _receipt_period_line(start: dt.date, end: dt.date) -> str:
+    period = str(start) if start == end else f"{start}〜{end}"
+    return f"期間: {period}"
 
 
 def _print_receipt_plan(
@@ -1535,9 +1553,7 @@ def _print_receipt_plan(
 ) -> None:
     """期間・保存先と、プロファイルごとの対象・保存名の形を表示する。"""
     profiles_dir = _print_plan_environment(settings)
-    start, end = runs[0].start, runs[0].end
-    period = str(start) if start == end else f"{start}〜{end}"
-    print(f"期間: {period}")
+    print(_receipt_period_line(runs[0].start, runs[0].end))
     note = "" if output_dir.exists() else "（無ければ配置のときに作る）"
     print(f"保存先: {output_dir}{note}")
     width = max(len(target.dir) for run in runs for target in run.targets)
@@ -1625,6 +1641,20 @@ def _claude_launch(chrome: Path, profile_dir: Path, url: str) -> None:
     claude_export.launch_chrome(claude_export.launch_command(chrome, profile_dir, url))
 
 
+def _claude_start_run(
+    run_id: str, record: dict, chrome: Path, profile_dir: Path, staging_dir: Path,
+) -> None:
+    """実行ディレクトリに計画を書いてから Chrome を起動する。"""
+    claude_export.run_dir(staging_dir, run_id).mkdir(parents=True)
+    claude_export.write_run_record(claude_export.run_record_path(staging_dir, run_id), record)
+    _claude_launch(chrome, profile_dir, claude_export.trigger_url(record["spec"]))
+    print(
+        f"  Chrome を起動しました（run_id {run_id}）。進み具合はブラウザの実行ページにも"
+        "表示されます",
+        flush=True,
+    )
+
+
 def _claude_close(profile_dir: Path, chrome: Path) -> None:
     """そのプロファイルの Chrome を終了させる。見つからなければ警告だけ（失敗にしない）。
 
@@ -1704,6 +1734,154 @@ def _claude_progress(path: Path) -> Callable[[], bool]:
         return grew
 
     return tick
+
+
+def _receipt_progress(
+    path: Path, run: claude_receipts.ReceiptRun, run_id: str,
+) -> Callable[[], bool]:
+    """計画と照合できた途中経過のうち、まだ表示していないスペースを表示する。"""
+    shown: set[str] = set()
+
+    def tick() -> bool:
+        progress = _claude_try_read(path, claude_receipts.read_manifest)
+        if progress is None:
+            return False
+        try:
+            records = claude_receipts.progress_results(progress, run, run_id)
+        except ValueError:
+            return False
+        grew = False
+        for target, record in records:
+            if target.dir in shown:
+                continue
+            if record.ok:
+                acquired = sum(receipt.ok for receipt in record.receipts)
+                failed = len(record.receipts) - acquired
+                line = (
+                    f"請求書 {record.rows} 行・期間内 {record.matched} 件"
+                    f"（取得 {acquired}・失敗 {failed}）"
+                )
+            else:
+                line = f"失敗 {claude_receipts.extension_reason_text(record.reason)}"
+            print(f"  {target.dir}: {line}", flush=True)
+            shown.add(target.dir)
+            grew = True
+        return grew
+
+    return tick
+
+
+def _print_receipt_results(results: Sequence[claude_receipts.SpaceResult], run_dir: Path) -> None:
+    """スペースと領収書の結果を順に表示し、配置・取得済み・失敗の件数をまとめる。"""
+    labels = {"placed": "配置", "already_present": "取得済み", "failed": "失敗"}
+    counts = dict.fromkeys(labels, 0)
+    for space in results:
+        directory = space.target.dir
+        if space.failure is not None:
+            counts["failed"] += 1
+            print(f"  失敗: {directory} {claude_receipts.reason_text(space.failure)}")
+            continue
+        if not space.receipts:
+            print(f"  対象なし: {directory}（期間に請求書がありません）")
+        for receipt in space.receipts:
+            counts[receipt.status] += 1
+            detail = (
+                claude_receipts.reason_text(receipt.failure)
+                if receipt.failure is not None else f"→ {receipt.name}"
+            )
+            print(f"  {labels[receipt.status]}: {receipt.date} {directory} {detail}")
+    summary = "・".join(f"{label} {counts[status]} 件" for status, label in labels.items())
+    if counts["failed"]:
+        summary += f"（取得したファイルは {run_dir} に残っています）"
+    print(f"  {summary}")
+
+
+def _receipt_collect_run(
+    run: claude_receipts.ReceiptRun,
+    chrome: Path,
+    profiles_dir: Path,
+    staging_dir: Path,
+    output_dir: Path,
+    *,
+    timeout_minutes: int,
+    keep_browser: bool,
+    warning_days: int,
+) -> bool:
+    """起動前の確認を通ったプロファイルだけをロックして領収書を取得する。"""
+    profile = run.profile
+    print(f"profile {profile}: 領収書", flush=True)
+    if not _claude_profile_ready(profile, profiles_dir, staging_dir):
+        return False
+    prefs_path = claude_export.profile_preferences_path(profiles_dir, profile)
+    prefs = _claude_try_read(prefs_path, claude_export.read_preferences)
+    if not claude_export.receipt_downloads_allowed(prefs):
+        print(
+            f"  プロファイル {profile} に、領収書のページからの自動ダウンロードの許可がありません。"
+            f"collect --source claude --finish-setup {profile} を実行してください",
+            file=sys.stderr,
+        )
+        return False
+    now = claude_export.local_now()
+    run_id = claude_receipts.new_run_id(profile, now)
+    try:
+        with claude_export.profile_lock(staging_dir, profile):
+            return _receipt_collect_locked(
+                run, run_id, now, chrome, claude_export.profile_path(profiles_dir, profile),
+                staging_dir, output_dir, timeout_minutes=timeout_minutes,
+                keep_browser=keep_browser, warning_days=warning_days,
+            )
+    except claude_export.ProfileBusyError as exc:
+        print(f"  {exc}", file=sys.stderr)
+        return False
+
+
+def _receipt_collect_locked(
+    run: claude_receipts.ReceiptRun,
+    run_id: str,
+    now: dt.datetime,
+    chrome: Path,
+    profile_dir: Path,
+    staging_dir: Path,
+    output_dir: Path,
+    *,
+    timeout_minutes: int,
+    keep_browser: bool,
+    warning_days: int,
+) -> bool:
+    """ロックを取った後に Chrome を起動し、最後の結果を待って領収書を配置する。"""
+    record = claude_receipts.run_record(run, run_id, now)
+    _claude_start_run(run_id, record, chrome, profile_dir, staging_dir)
+    manifest = _claude_wait(
+        lambda: _claude_try_read(
+            claude_export.manifest_path(staging_dir, run_id), claude_receipts.read_manifest),
+        timeout_minutes,
+        tick=_receipt_progress(claude_export.progress_path(staging_dir, run_id), run, run_id),
+    )
+    if manifest is None:
+        print(
+            f"  {timeout_minutes} 分待っても取得が終わりませんでした。Chrome は開いたままに"
+            "しています。ブラウザの表示を確認し、Chrome を閉じてから取り直してください"
+            "（時間が足りないときは --timeout で延ばす）",
+            file=sys.stderr,
+        )
+        return False
+    try:
+        results = claude_receipts.place_receipts(run, run_id, manifest, staging_dir, output_dir)
+    except ValueError as exc:
+        print(f"  {exc}。配置しません", file=sys.stderr)
+        results = None
+    else:
+        _print_receipt_results(results, claude_export.run_dir(staging_dir, run_id))
+    _claude_session_note(run.profile, run_id, staging_dir, warning_days)
+    if not keep_browser:
+        _claude_close(profile_dir, chrome)
+    elif results is not None and claude_receipts.aborted(results):
+        sys.stdout.flush()
+        print(
+            "  ダウンロードを確かめられずに打ち切りました。Chrome を閉じてから取り直してください",
+            file=sys.stderr,
+        )
+    return results is not None and claude_receipts.succeeded(results)
 
 
 def _claude_place(
@@ -1816,14 +1994,7 @@ def _claude_collect_locked(
     """ロックを取った後の 1 回の取得（`_claude_collect_run` から呼ぶ）。"""
     profile_dir = claude_export.profile_path(profiles_dir, run.profile)
     record = claude_export.run_record(run, run_id, now)
-    claude_export.run_dir(staging_dir, run_id).mkdir(parents=True)
-    claude_export.write_run_record(claude_export.run_record_path(staging_dir, run_id), record)
-    _claude_launch(chrome, profile_dir, claude_export.trigger_url(record["spec"]))
-    print(
-        f"  Chrome を起動しました（run_id {run_id}）。進み具合はブラウザの実行ページにも"
-        "表示されます",
-        flush=True,
-    )
+    _claude_start_run(run_id, record, chrome, profile_dir, staging_dir)
     manifest = _claude_wait(
         lambda: _claude_try_read(
             claude_export.manifest_path(staging_dir, run_id), claude_export.read_manifest),
@@ -1908,6 +2079,11 @@ def _claude_import(
     record = claude_export.read_run_record(record_path)
     if record.get("run_id") != run_id:
         raise ValueError(f"{record_path} の run_id が {run_id} ではありません")
+    spec = record.get("spec")
+    if isinstance(spec, dict) and spec.get("action") == claude_receipts.ACTION:
+        raise ValueError(
+            "領収書の取得の実行は --import できません（collect --source receipt で取り直してください）"
+        )
     run = claude_export.restore_run(record, targets)
     fetched_on = claude_export.fetched_on_from_record(record)
     print(f"profile {run.profile}: {_CLAUDE_MODE_TEXT[run.mode]}（{run.month}）run_id {run_id}")

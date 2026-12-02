@@ -1296,7 +1296,7 @@ def _allow_downloads(prefs: dict, pattern: str, now_chrome_us: int) -> bool:
 
 
 def allow_receipt_downloads(prefs: dict, *, now_chrome_us: int) -> bool:
-    """領収書のページからの自動ダウンロードだけを許可する。変更があれば True。
+    """領収書のページからの自動ダウンロードの許可を書く。変更があれば True。
 
     許可の値が同じなら last_modified も保つ。途中のキーは無ければ作り、辞書以外は
     None を除いて ValueError にする。
@@ -1319,12 +1319,13 @@ def receipt_downloads_allowed(prefs: object) -> bool:
 def update_preferences(prefs: dict, *, staging_dir: Path, now_chrome_us: int) -> bool:
     """Preferences の辞書へ、自動ダウンロードの許可とダウンロード先を書く。変更があれば True。
 
-    書くのは claude.ai の自動ダウンロードの許可と、ダウンロードの確認を出さないこと・
-    ダウンロード先を staging にすることだけで、他のキーはすべて保つ。許可が
-    setting / model / expiration まで同じなら触らない（last_modified の違いだけで
-    書き換えない）。
+    claude.ai と領収書のページからの自動ダウンロードを許可し、ダウンロードの確認を
+    出さないようにし、ダウンロード先を staging にする。他のキーはすべて保つ。
+    許可が setting / model / expiration まで同じなら触らない（last_modified の違い
+    だけで書き換えない）。
     """
     changed = _allow_downloads(prefs, _DOWNLOAD_PATTERN, now_chrome_us)
+    receipt_changed = allow_receipt_downloads(prefs, now_chrome_us=now_chrome_us)
     download = _child(prefs, "download")
     for key, value in (
         ("prompt_for_download", False),
@@ -1334,7 +1335,7 @@ def update_preferences(prefs: dict, *, staging_dir: Path, now_chrome_us: int) ->
         if not _same(download.get(key), value):
             download[key] = value
             changed = True
-    return changed
+    return changed or receipt_changed
 
 
 def preferences_ready(prefs: dict, staging_dir: Path) -> bool:
@@ -1424,7 +1425,10 @@ def _parse_preferences(path: Path, raw: bytes) -> dict:
 
 
 def write_preferences(path: Path, *, staging_dir: Path, now: float) -> bool:
-    """プロファイルの Preferences を更新する。変更があれば True（Chrome の終了中に呼ぶ）。
+    """Chrome の終了中に Preferences のダウンロード設定を更新する。変更があれば True。
+
+    claude.ai と領収書のページからの自動ダウンロードの許可と、staging への保存に
+    必要な設定を書く。
 
     変更があるときだけ書き、書く前に元の内容を `Preferences.bak` へ残す。ファイルが
     無い（一度も起動していないプロファイル）なら作らずに ValueError にする。Chrome が初回の

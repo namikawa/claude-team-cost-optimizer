@@ -21,6 +21,55 @@ SECOND_FILENAME = "Receipt-0000-0000-0001.pdf"
 SYNTHETIC_REASON = "receipt button not found"
 
 
+def test_run_record_keeps_the_plan_and_local_timestamp():
+    """控えに計画を記録し、作成時刻をタイムゾーン付きの秒単位で保存する。"""
+    run = _run()
+    now = dt.datetime.fromisoformat("2026-12-02T10:15:00.123456+09:00")
+    record = receipts.run_record(run, RUN_ID, now)
+    assert list(record) == ["run_id", "profile", "created_at", "spec"]
+    assert record == {
+        "run_id": RUN_ID,
+        "profile": "corp",
+        "created_at": "2026-12-02T10:15:00+09:00",
+        "spec": receipts.run_spec(run, RUN_ID),
+    }
+
+
+@pytest.mark.parametrize(("reason", "expected"), [
+    (SYNTHETIC_REASON, "領収書のボタンが見つかりませんでした"),
+    ("MARKERTOKEN", "拡張機能が一覧に無い理由を記録しました"),
+])
+def test_extension_reason_text_maps_to_fixed_messages(reason, expected):
+    """既知の理由も未知の理由も表示用の固定文を返す。"""
+    assert receipts.extension_reason_text(reason) == expected
+
+
+def test_reason_text_distinguishes_local_and_extension_failures():
+    """手元の文を保ち、拡張機能の理由を表示用の文に変える。"""
+    local = receipts.Failure(receipts.INVALID_PDF, "local")
+    extension = receipts.Failure(SYNTHETIC_REASON, "extension")
+    assert receipts.reason_text(local) == "PDF ではありません"
+    assert receipts.reason_text(extension) == "領収書のボタンが見つかりませんでした"
+
+
+@pytest.mark.parametrize(("failure", "space_failure", "expected"), [
+    (receipts.Failure("download did not start", "extension"), False, True),
+    (receipts.Failure("download did not start", "extension"), True, True),
+    (receipts.Failure("not processed", "extension"), False, False),
+    (receipts.Failure("download did not start", "local"), False, False),
+    (receipts.Failure("download did not start", "local"), True, False),
+])
+def test_aborted_detects_only_extension_abort_reasons(failure, space_failure, expected):
+    """打ち切りはスペースか領収書の拡張機能の理由だけで判定する。"""
+    if space_failure:
+        results = [receipts.SpaceResult(_target(), failure)]
+    else:
+        items = (receipts.ReceiptResult(BILL_DATE, "failed", failure=failure),)
+        results = [receipts.SpaceResult(_target(), receipts=items)]
+    assert receipts.aborted(results) is expected
+    assert not receipts.aborted([receipts.SpaceResult(_target())])
+
+
 @pytest.mark.parametrize(("month", "date", "start", "end"), [
     pytest.param("2026-12", None, "2026-12-01", "2026-12-31", id="current-month"),
     ("2026-11", None, "2026-11-01", "2026-11-30"),

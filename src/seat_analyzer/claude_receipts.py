@@ -1,8 +1,8 @@
-"""請求書の領収書（PDF）取得の土台（設計書 §14.6）。
+"""請求書の領収書（PDF）取得の計画・検証・配置（設計書 §14.6）。
 
 CSV と同じ設定から対象を選び、期間を決めてプロファイルごとの実行を組み立てる。
 拡張機能の manifest と途中経過は計画と照合し、検証に通った PDF を指定先へ配置する。
-ブラウザの操作は同梱の拡張機能が行う。取得・配置の CLI への結線はまだ無い。
+ブラウザの操作は同梱の拡張機能が行う。
 """
 
 import calendar
@@ -42,6 +42,7 @@ MISSING_FILE = "staging にファイルがありません"
 SIZE_MISMATCH = "ファイルの大きさが記録と違います"
 INVALID_PDF = "PDF ではありません"
 MISSING_PDF_END = "PDF の終わり（%%EOF）がありません"
+UNKNOWN_EXTENSION_REASON = "拡張機能が一覧に無い理由を記録しました"
 
 # 拡張機能が記録する固定の理由と、利用者への表示に使う文
 EXTENSION_REASONS: dict[str, str] = {
@@ -178,6 +179,16 @@ def run_spec(run: ReceiptRun, run_id: str) -> dict:
         "from": run.start.isoformat(),
         "to": run.end.isoformat(),
         "orgs": [{"uuid": target.org_id, "dir": target.dir} for target in run.targets],
+    }
+
+
+def run_record(run: ReceiptRun, run_id: str, created_at: dt.datetime) -> dict:
+    """run.json の内容。実行のプロファイル・時刻と、拡張機能へ渡した実行内容を控える。"""
+    return {
+        "run_id": run_id,
+        "profile": run.profile,
+        "created_at": created_at.isoformat(timespec="seconds"),
+        "spec": run_spec(run, run_id),
     }
 
 
@@ -365,6 +376,27 @@ class SpaceResult:
     target: claude_export.ExportTarget
     failure: Failure | None = None
     receipts: tuple[ReceiptResult, ...] = ()
+
+
+def extension_reason_text(reason: str) -> str:
+    """拡張機能の理由を表示用の文に置き換える。一覧に無い理由も固定の文にする。"""
+    return EXTENSION_REASONS.get(reason, UNKNOWN_EXTENSION_REASON)
+
+
+def reason_text(failure: Failure) -> str:
+    """手元の失敗の文、または拡張機能の理由に対応する表示用の文を返す。"""
+    if failure.origin == "extension":
+        return extension_reason_text(failure.reason)
+    return failure.reason
+
+
+def aborted(results: Sequence[SpaceResult]) -> bool:
+    """スペースまたは領収書に、拡張機能が取得を打ち切った理由があるか。"""
+    return any(
+        failure is not None and failure.origin == "extension" and failure.reason in ABORT_REASONS
+        for space in results
+        for failure in (space.failure, *(receipt.failure for receipt in space.receipts))
+    )
 
 
 def _has_pdf_end(stream: BinaryIO, size: int) -> bool:

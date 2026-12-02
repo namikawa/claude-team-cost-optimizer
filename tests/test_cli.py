@@ -20,6 +20,7 @@ from seat_analyzer import (
     adoption,
     analyze,
     claude_export,
+    claude_receipts,
     data_quality,
     decision_evidence,
     github_collect,
@@ -2542,29 +2543,13 @@ def test_collect_receipt_dry_run_rejects_unknown_profile(receipt_cli, tmp_path, 
     assert "--profile extra を使う claude_export の対象がありません" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("config_kind", ["configured", "empty", "missing"])
-def test_collect_receipt_without_dry_run_stops_before_loading_config(
-    receipt_cli, tmp_path, monkeypatch, capsys, config_kind,
-):
-    """取得は引数の検査の後に止まり、設定を読まずブラウザを起動しない。"""
-    if config_kind == "missing":
-        config = str(tmp_path / "missing.yaml")
-    else:
-        config = _claude_config(tmp_path, organizations="" if config_kind == "empty" else None)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("領収書の取得で Chrome を起動した")
-
-    monkeypatch.setattr(claude_export, "launch_chrome", unexpected)
-    args = ["collect", "--source", "receipt", "--config", config, "--output-dir", "output"]
-    assert main([*args, "--month", "2026-11"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == (
-        "collect --source receipt の取得はまだ使えません（--dry-run で計画を表示できます）\n"
-    )
+def test_collect_receipt_requires_a_period_before_loading_config(receipt_cli, tmp_path, capsys):
+    """設定ファイルが無くても、期間の指定が無ければ引数エラーにする。"""
     with pytest.raises(SystemExit) as exc:
-        main(args)
+        main([
+            "collect", "--source", "receipt", "--config", str(tmp_path / "missing.yaml"),
+            "--output-dir", "output",
+        ])
     assert exc.value.code == 2
     assert "--month か --date のどちらか一方" in capsys.readouterr().err
     for name in ("output", "exports", "profiles"):
@@ -2651,6 +2636,13 @@ CLAUDE_EXPIRES_LATER = "2026-10-21T08:00:45.000Z"
 CLAUDE_EXPIRES_SOON = "2026-10-09T00:00:00.000Z"
 CLAUDE_API_OK = {"ok": True, "status": 200, "organizations": 1}
 
+RECEIPT_PDF = b"%PDF-1.7\nsynthetic\n%%EOF\n"
+RECEIPT_FILENAME = "Receipt-0000-0000-0000.pdf"
+RECEIPT_SECOND_FILENAME = "Receipt-0000-0000-0001.pdf"
+RECEIPT_DATE = "2026-11-18"
+RECEIPT_NOW = dt.datetime.combine(RECEIPT_TODAY, dt.time(10, 15), tzinfo=CLAUDE_TZ)
+RECEIPT_MARKERS = ("MARKERTOKEN", "https://invoice.stripe.com/i/synthetic?test=1", "¥1,234")
+
 
 def _claude_filename(kind: str, uuid: str) -> str:
     """当月（2026-10・今日 2026-10-07）に取得したときの元のファイル名。"""
@@ -2696,6 +2688,10 @@ class _FakeExtension:
     export_session は取得で manifest の前に書く session.json の内容（どちらも run_id は
     実行のものを補う。文字列ならそのまま書き、None なら書かない）。再ログイン（action
     "login"）は実行内容を記録するだけで何も書かない。
+
+    receipt_outcomes は dir → スペースの結果（省略時は領収書 1 件に成功）。成功した
+    領収書ごとに content と size を指定でき、content が None ならファイルを作らない。
+    receipt_progress_steps は sleep ごとに途中経過へ書くスペース数で、その後に結果を書く。
     """
 
     def __init__(self, staging: Path, clock: _FakeClock):
@@ -2710,6 +2706,9 @@ class _FakeExtension:
         self.names: dict = {}
         self.session: dict | str | None = None
         self.export_session: dict | str | None = None
+        self.receipt_outcomes: dict[str, dict] = {}
+        self.receipt_progress_steps: tuple[int, ...] = ()
+        self.receipt_log: list[str] = []
 
     @staticmethod
     def _write_session(run_dir: Path, run_id: str, session: dict | str) -> None:
@@ -2734,6 +2733,9 @@ class _FakeExtension:
             return
         if spec.get("action") == "login":
             return
+        if spec.get("action") == claude_receipts.ACTION:
+            self._export_receipts(run_dir, spec)
+            return
         results = [self._export(run_dir, org, kind) for org in spec["orgs"] for kind in org["kinds"]]
         body = {"run_id": self.manifest_run_id or spec["run_id"], "mode": spec["mode"],
                 "finished_at": "2026-10-07T02:00:49.000Z", "results": results, "log": []}
@@ -2741,13 +2743,73 @@ class _FakeExtension:
             json.dumps({**body, "status": "running"}), encoding="utf-8")
         if self.export_session is not None:
             self._write_session(run_dir, spec["run_id"], self.export_session)
+        self._finish_manifest(run_dir, body)
+
+    def _finish_manifest(self, run_dir: Path, body: dict) -> None:
         if self.manifest == "now":
-            (run_dir / "manifest.json").write_text(json.dumps(body), encoding="utf-8")
+            (run_dir / "manifest.json").write_text(
+                json.dumps(body), encoding="utf-8", newline="\n",
+            )
         elif self.manifest == "later":
             def finish():
-                (run_dir / "manifest.json").write_text(json.dumps(body), encoding="utf-8")
+                (run_dir / "manifest.json").write_text(
+                    json.dumps(body), encoding="utf-8", newline="\n",
+                )
                 self.clock.on_sleep.remove(finish)
             self.clock.on_sleep.append(finish)
+
+    def _export_receipts(self, run_dir: Path, spec: dict) -> None:
+        finished_at = "2026-12-02T01:16:40.000Z"
+        results = [self._receipt_space(run_dir, org["dir"]) for org in spec["orgs"]]
+        body = {key: spec[key] for key in ("run_id", "action", "from", "to")}
+        body["log"] = self.receipt_log
+        final = {**body, "run_id": self.manifest_run_id or spec["run_id"],
+                 "finished_at": finished_at, "orgs": results}
+
+        def progress(count: int) -> None:
+            snapshot = {**body, "status": "running",
+                        "updated_at": finished_at, "orgs": results[:count]}
+            (run_dir / "progress.json").write_text(
+                json.dumps(snapshot), encoding="utf-8", newline="\n",
+            )
+
+        if self.export_session is not None:
+            self._write_session(run_dir, spec["run_id"], self.export_session)
+        if not self.receipt_progress_steps:
+            progress(len(results))
+            self._finish_manifest(run_dir, final)
+            return
+
+        steps = iter(self.receipt_progress_steps)
+
+        def advance():
+            count = next(steps, None)
+            if count is None:
+                self.clock.on_sleep.remove(advance)
+                self._finish_manifest(run_dir, final)
+            else:
+                progress(count)
+
+        self.clock.on_sleep.append(advance)
+
+    def _receipt_space(self, run_dir: Path, directory: str) -> dict:
+        outcome = self.receipt_outcomes.get(
+            directory, {"ok": True, "rows": 24, "receipts": [_receipt_download()]},
+        )
+        if not outcome["ok"]:
+            return {"dir": directory, **outcome}
+        receipts = []
+        for item in outcome["receipts"]:
+            record = item.copy()
+            if record["ok"]:
+                content = record.pop("content", RECEIPT_PDF)
+                record.setdefault("size", len(content) if content is not None else len(RECEIPT_PDF))
+                if content is not None:
+                    path = run_dir / directory / "receipts" / record["filename"]
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(content)
+            receipts.append(record)
+        return {"dir": directory, **outcome, "matched": len(receipts), "receipts": receipts}
 
     def _export(self, run_dir: Path, org: dict, kind: str) -> dict:
         outcome = self.outcomes.get((org["dir"], kind), "ok")
@@ -2764,10 +2826,16 @@ class _FakeExtension:
 @pytest.fixture
 def claude_env(tmp_path, monkeypatch):
     """合成の設定・入力・プロファイル（corp は設定済み）と、偽の Chrome・拡張機能。"""
+    env = _fake_claude_env(tmp_path, monkeypatch)
+    env.input_dir = _claude_input(tmp_path)
+    return env
+
+
+def _fake_claude_env(tmp_path, monkeypatch):
+    """CSV と領収書のテストで共有する Chrome・拡張機能・プロファイルを作る。"""
     chrome = tmp_path / "chrome-bin"
     chrome.write_bytes(b"")
     config = _claude_config(tmp_path, chrome=chrome)
-    input_dir = _claude_input(tmp_path)
     staging = tmp_path / "exports"
     profiles = tmp_path / "profiles"
     _write_preferences(profiles / "corp", staging)
@@ -2775,7 +2843,7 @@ def claude_env(tmp_path, monkeypatch):
     clock = _FakeClock()
     ext = _FakeExtension(staging, clock)
     env = SimpleNamespace(
-        tmp_path=tmp_path, chrome=chrome, config=config, input_dir=input_dir,
+        tmp_path=tmp_path, chrome=chrome, config=config,
         staging=staging, profiles=profiles, clock=clock, ext=ext,
         pids=[CLAUDE_PID], listed=[], terminated=[], process_args=[],
     )
@@ -3602,9 +3670,7 @@ def test_collect_claude_finish_setup_stops_chrome_and_writes_preferences(claude_
     assert prefs["download"]["prompt_for_download"] is False
     assert prefs["profile"]["content_settings"]["exceptions"]["automatic_downloads"][
         "https://claude.ai:443,*"]["setting"] == 1
-    assert "https://invoice.stripe.com:443,*" not in (
-        prefs["profile"]["content_settings"]["exceptions"]["automatic_downloads"]
-    )
+    assert claude_export.receipt_downloads_allowed(prefs)
     out = capsys.readouterr().out
     assert "Chrome を終了しました" in out
     assert "プロファイル new の設定を書きました" in out
@@ -6564,3 +6630,469 @@ def test_adoption_otel_preserves_other_artifacts_and_existing_columns(
             assert existing_columns(out) == expected_columns
             if not enabled:
                 assert _report_path(out, "2026-10").read_bytes() == expected_report
+
+
+# --- collect --source receipt の実行 ---
+
+
+def _receipt_download(filename=RECEIPT_FILENAME, date=RECEIPT_DATE, **fields):
+    """偽の拡張機能が保存した領収書の合成記録。"""
+    return {"date": date, "ok": True, "filename": filename, **fields}
+
+
+def _receipt_failure(reason, date=RECEIPT_DATE):
+    """偽の拡張機能が取得できなかった領収書の合成記録。"""
+    return {"date": date, "ok": False, "reason": reason}
+
+
+def _receipt_space(*items, rows=24):
+    """請求書の表を読み取れたスペースの合成記録。"""
+    return {"ok": True, "rows": rows, "receipts": list(items)}
+
+
+def _receipt_permission(env, profile, permission):
+    """領収書の許可だけを消すか、指定された値に差し替える。"""
+    path = claude_export.profile_preferences_path(env.profiles, profile)
+    prefs = claude_export.read_preferences(path)
+    downloads = prefs["profile"]["content_settings"]["exceptions"]["automatic_downloads"]
+    pattern = claude_export.RECEIPT_DOWNLOAD_PATTERN
+    if permission is None:
+        downloads.pop(pattern)
+    else:
+        downloads[pattern] = permission
+    _write_raw_preferences(env.profiles / profile, prefs)
+
+
+@pytest.fixture
+def receipt_env(receipt_cli, tmp_path, monkeypatch):
+    """領収書の許可まで設定した 2 プロファイルと、時計と保存先を用意する。"""
+    env = _fake_claude_env(tmp_path, monkeypatch)
+    env.output_dir = tmp_path / "output"
+    env.input_dir = tmp_path / "csv-input"
+    env.now = RECEIPT_NOW
+    _write_preferences(env.profiles / "group", env.staging)
+    for profile in ("corp", "group"):
+        path = claude_export.profile_preferences_path(env.profiles, profile)
+        claude_export.write_preferences(path, staging_dir=env.staging, now=env.now.timestamp())
+    monkeypatch.setattr(claude_export, "local_today", lambda: RECEIPT_TODAY)
+    monkeypatch.setattr(claude_export, "local_now", lambda: env.now)
+    monkeypatch.setattr(claude_export, "utc_now", lambda: env.now.astimezone(dt.UTC))
+    return env
+
+
+def _collect_receipt(env, *extra, period=("--month", "2026-11")):
+    """合成の設定と保存先を使って、通常の CLI エントリポイントから取得する。"""
+    return main([
+        "collect", "--source", "receipt", "--config", env.config,
+        "--output-dir", env.output_dir.name, *period, *extra,
+    ])
+
+
+def _assert_receipt_run_records(env, *, orgs=None, profile=None):
+    """Chrome に渡した計画と、staging に書いた控えを照合する。"""
+    targets = claude_export.gated_targets(load_config(env.config)["organizations"])
+    runs = claude_receipts.plan_runs(
+        targets, start=dt.date(2026, 11, 1), end=dt.date(2026, 11, 30),
+        orgs=orgs, profile=profile,
+    )
+    assert len(env.ext.specs) == len(runs)
+    for spec, run in zip(env.ext.specs, runs, strict=True):
+        run_id = claude_receipts.new_run_id(run.profile, env.now)
+        assert spec == claude_receipts.run_spec(run, run_id)
+        path = claude_export.run_record_path(env.staging, run_id)
+        assert json.loads(path.read_text(encoding="utf-8")) == (
+            claude_receipts.run_record(run, run_id, env.now)
+        )
+
+
+def test_collect_receipt_places_pdfs_for_two_profiles(receipt_env, capsys):
+    """2 プロファイルを順に起動し、計画を控え、結果を表示して PDF を置く。"""
+    env = receipt_env
+    env.ext.receipt_outcomes["example"] = _receipt_space(
+        _receipt_download(),
+        _receipt_download(RECEIPT_SECOND_FILENAME, "2026-11-02", content=RECEIPT_PDF + b"\n"),
+    )
+    env.ext.export_session = _session(
+        "2026-12-16T08:00:45.000Z", page=None, api=None,
+    )
+    assert _collect_receipt(env) == 0
+    _assert_receipt_run_records(env)
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.splitlines() == [
+        "期間: 2026-11-01〜2026-11-30",
+        f"保存先: {env.output_dir}",
+        "profile corp: 領収書",
+        ("  Chrome を起動しました（run_id corp-receipts-20261202-101500）。"
+         "進み具合はブラウザの実行ページにも表示されます"),
+        "  example: 請求書 24 行・期間内 2 件（取得 2・失敗 0）",
+        "  example2/main: 請求書 24 行・期間内 1 件（取得 1・失敗 0）",
+        "  example2/second: 請求書 24 行・期間内 1 件（取得 1・失敗 0）",
+        f"  配置: 2026-11-18 example → 2026-11-18_example_{RECEIPT_FILENAME}",
+        f"  配置: 2026-11-02 example → 2026-11-02_example_{RECEIPT_SECOND_FILENAME}",
+        f"  配置: 2026-11-18 example2/main → 2026-11-18_example2-main_{RECEIPT_FILENAME}",
+        f"  配置: 2026-11-18 example2/second → 2026-11-18_example2-second_{RECEIPT_FILENAME}",
+        "  配置 4 件・取得済み 0 件・失敗 0 件",
+        "  ログインの Cookie の期限: 2026-12-16 17:00（あと 14 日）",
+        "  Chrome を終了しました",
+        "profile group: 領収書",
+        ("  Chrome を起動しました（run_id group-receipts-20261202-101500）。"
+         "進み具合はブラウザの実行ページにも表示されます"),
+        "  org-a: 請求書 24 行・期間内 1 件（取得 1・失敗 0）",
+        f"  配置: 2026-11-18 org-a → 2026-11-18_org-a_{RECEIPT_FILENAME}",
+        "  配置 1 件・取得済み 0 件・失敗 0 件",
+        "  ログインの Cookie の期限: 2026-12-16 17:00（あと 14 日）",
+        "  Chrome を終了しました",
+    ]
+    assert {path.name: path.read_bytes() for path in env.output_dir.iterdir()} == {
+        f"2026-11-18_example_{RECEIPT_FILENAME}": RECEIPT_PDF,
+        f"2026-11-02_example_{RECEIPT_SECOND_FILENAME}": RECEIPT_PDF + b"\n",
+        f"2026-11-18_example2-main_{RECEIPT_FILENAME}": RECEIPT_PDF,
+        f"2026-11-18_example2-second_{RECEIPT_FILENAME}": RECEIPT_PDF,
+        f"2026-11-18_org-a_{RECEIPT_FILENAME}": RECEIPT_PDF,
+    }
+    assert env.listed == [env.profiles / "corp", env.profiles / "group"]
+    assert env.terminated == [[CLAUDE_PID], [CLAUDE_PID]]
+
+
+@pytest.mark.parametrize(("selection", "profile", "targets"), [
+    (["--org", "example2"], "corp", [("example2/main", CLAUDE_UUID2),
+                                     ("example2/second", CLAUDE_UUID3)]),
+    (["--profile", "group"], "group", [("org-a", CLAUDE_UUID4)]),
+])
+def test_collect_receipt_uses_the_selected_day_and_targets(
+    receipt_env, capsys, selection, profile, targets,
+):
+    """日付と対象の絞り込みを実際の起動内容に渡す。"""
+    env = receipt_env
+    assert _collect_receipt(env, *selection, period=("--date", RECEIPT_DATE)) == 0
+    assert env.ext.specs == [{
+        "run_id": f"{profile}-receipts-20261202-101500",
+        "action": "receipts",
+        "from": RECEIPT_DATE,
+        "to": RECEIPT_DATE,
+        "orgs": [{"uuid": uuid, "dir": directory} for directory, uuid in targets],
+    }]
+    assert capsys.readouterr().out.splitlines()[0] == f"期間: {RECEIPT_DATE}"
+
+
+def test_collect_receipt_reuses_existing_destinations(receipt_env, capsys):
+    """同じ指定で取り直したときは取得済みとなり、保存済みの PDF に触れない。"""
+    env = receipt_env
+    assert _collect_receipt(env) == 0
+    capsys.readouterr()
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns)
+              for path in env.output_dir.iterdir()}
+    assert len(before) == 4
+    env.now += dt.timedelta(seconds=1)
+    for directory in ("example", "example2/main", "example2/second", "org-a"):
+        env.ext.receipt_outcomes[directory] = _receipt_space(
+            _receipt_download(content=RECEIPT_PDF + b"\n"),
+        )
+    assert _collect_receipt(env) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert sum(line.startswith("  取得済み: ") for line in lines) == 4
+    assert "  配置 0 件・取得済み 3 件・失敗 0 件" in lines
+    assert "  配置 0 件・取得済み 1 件・失敗 0 件" in lines
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in env.output_dir.iterdir()} == before
+
+
+def test_collect_receipt_accepts_an_empty_period(receipt_env, capsys):
+    """期間内の請求書が 0 件なら対象なしと表示して成功する。"""
+    env = receipt_env
+    env.ext.receipt_outcomes["example"] = _receipt_space(rows=12)
+    assert _collect_receipt(env, "--org", "example") == 0
+    assert "  対象なし: example（期間に請求書がありません）" in capsys.readouterr().out.splitlines()
+    assert not env.output_dir.exists()
+
+
+@pytest.mark.parametrize("permission", [
+    pytest.param(None, id="missing"),
+    pytest.param({"last_modified": "1", "setting": 1}, id="chrome-prompt"),
+])
+def test_collect_receipt_requires_permission_but_csv_and_login_still_work(
+    receipt_env, monkeypatch, capsys, permission,
+):
+    """領収書の許可が無い設定で、領収書だけを起動前に止める。"""
+    env = receipt_env
+    _receipt_permission(env, "corp", permission)
+    assert _collect_receipt(env, "--profile", "corp") == 1
+    captured = capsys.readouterr()
+    assert captured.err == (
+        "  プロファイル corp に、領収書のページからの自動ダウンロードの許可がありません。"
+        "collect --source claude --finish-setup corp を実行してください\n"
+    )
+    assert env.ext.commands == [] and env.listed == [] and env.terminated == []
+    assert not env.staging.exists()
+    assert not env.output_dir.exists()
+
+    monkeypatch.setattr(claude_export, "local_today", lambda: CLAUDE_TODAY)
+    monkeypatch.setattr(claude_export, "utc_now", lambda: CLAUDE_NOW)
+    monkeypatch.setattr(claude_export, "local_now", lambda: CLAUDE_LOCAL_NOW)
+    (env.input_dir / "example").mkdir(parents=True)
+    assert _collect_claude(env, "--org", "example") == 0
+    assert all(_placed(env, "example", kind).is_file() for kind in CLAUDE_HEADERS)
+    env.ext.session = _session()
+    assert _collect_claude(env, "--check-login", "corp") == 0
+    assert VALID_LINE in capsys.readouterr().out
+
+
+def test_collect_receipt_starts_after_finish_setup(receipt_env, capsys):
+    """既に CSV を取得できるプロファイルも設定をやり直せば領収書を取得できる。"""
+    env = receipt_env
+    _receipt_permission(env, "corp", None)
+    env.pids = []
+    assert _collect_claude(env, "--finish-setup", "corp") == 0
+    assert "プロファイル corp の設定を書きました" in capsys.readouterr().out
+    env.pids = [CLAUDE_PID]
+    assert _collect_receipt(env, "--org", "example") == 0
+    assert len(env.ext.commands) == 1
+    assert (env.output_dir / f"{RECEIPT_DATE}_example_{RECEIPT_FILENAME}").is_file()
+
+
+def test_collect_receipt_checks_csv_profile_setup_first(receipt_env, capsys):
+    """Preferences が無いときは既存のセットアップの案内で止まる。"""
+    env = receipt_env
+    claude_export.profile_preferences_path(env.profiles, "corp").unlink()
+    assert _collect_receipt(env, "--org", "example") == 1
+    assert "プロファイル corp の設定が済んでいません" in capsys.readouterr().err
+    assert env.ext.commands == []
+    assert not env.staging.exists()
+
+
+def test_collect_receipt_formats_known_and_unknown_extension_reasons(receipt_env, capsys):
+    """スペースと領収書の理由を固定文にして未知の記録を出力に出さない。"""
+    env = receipt_env
+    marker = " ".join(RECEIPT_MARKERS)
+    env.ext.receipt_outcomes = {
+        "example": {"ok": False, "reason": "organization switch not confirmed"},
+        "example2/main": {"ok": False, "reason": marker},
+        "example2/second": _receipt_space(
+            _receipt_failure("receipt button not found"),
+            _receipt_failure(marker, "2026-11-02"),
+        ),
+    }
+    assert _collect_receipt(env, "--profile", "corp") == 1
+    captured = capsys.readouterr()
+    for marker in RECEIPT_MARKERS:
+        assert marker not in captured.out + captured.err
+    lines = captured.out.splitlines()
+    known = "組織の切替を確認できませんでした"
+    unknown = "拡張機能が一覧に無い理由を記録しました"
+    assert f"  example: 失敗 {known}" in lines
+    assert f"  失敗: example {known}" in lines
+    assert f"  example2/main: 失敗 {unknown}" in lines
+    assert f"  失敗: example2/main {unknown}" in lines
+    assert "  失敗: 2026-11-18 example2/second 領収書のボタンが見つかりませんでした" in lines
+    assert f"  失敗: 2026-11-02 example2/second {unknown}" in lines
+    assert (
+        "  example2/second: 請求書 24 行・期間内 2 件（取得 0・失敗 2）" in lines
+    )
+    [spec] = env.ext.specs
+    run_dir = env.staging / spec["run_id"]
+    assert f"  配置 0 件・取得済み 0 件・失敗 4 件（取得したファイルは {run_dir} に残っています）" in lines
+    _assert_receipt_run_records(env, profile="corp")
+
+
+def test_collect_receipt_reports_local_pdf_failure_and_places_other_pdfs(receipt_env, capsys):
+    """大きさが合っていても PDF でないファイルは配置せず、ほかの領収書を置く。"""
+    env = receipt_env
+    invalid = b"synthetic"
+    env.ext.receipt_outcomes["example"] = _receipt_space(
+        _receipt_download(content=invalid, size=len(invalid)),
+        _receipt_download(RECEIPT_SECOND_FILENAME, "2026-11-02"),
+    )
+    assert _collect_receipt(env, "--org", "example") == 1
+    [spec] = env.ext.specs
+    run_dir = env.staging / spec["run_id"]
+    assert sorted(path.name for path in env.output_dir.iterdir()) == [
+        f"2026-11-02_example_{RECEIPT_SECOND_FILENAME}",
+    ]
+    lines = capsys.readouterr().out.splitlines()
+    assert "  失敗: 2026-11-18 example PDF ではありません" in lines
+    assert f"  配置 1 件・取得済み 0 件・失敗 1 件（取得したファイルは {run_dir} に残っています）" in lines
+    assert (run_dir / "example" / "receipts" / RECEIPT_FILENAME).read_bytes() == invalid
+
+
+def test_collect_receipt_timeout_leaves_chrome_open(receipt_env, capsys):
+    """時間切れでは Chrome を残し、閉じてから取り直すよう案内する。"""
+    env = receipt_env
+    env.ext.manifest = None
+    assert _collect_receipt(env, "--org", "example", "--timeout", "1") == 1
+    assert env.clock.now == 60
+    captured = capsys.readouterr()
+    assert captured.err == (
+        "  1 分待っても取得が終わりませんでした。Chrome は開いたままに"
+        "しています。ブラウザの表示を確認し、Chrome を閉じてから取り直してください"
+        "（時間が足りないときは --timeout で延ばす）\n"
+    )
+    assert "--import" not in captured.out + captured.err
+    assert env.listed == [] and env.terminated == []
+    assert not env.output_dir.exists()
+
+
+@pytest.mark.parametrize("keep_browser", [True, False])
+def test_collect_receipt_abort_respects_keep_browser(receipt_env, capsys, keep_browser):
+    """打ち切りで Chrome を残した場合だけ、閉じてからの取り直しを案内する。"""
+    env = receipt_env
+    env.ext.receipt_outcomes["example"] = _receipt_space(
+        _receipt_failure("download did not start"),
+        _receipt_failure("not processed", "2026-11-02"),
+    )
+    extra = ["--keep-browser"] if keep_browser else []
+    assert _collect_receipt(env, "--org", "example", *extra) == 1
+    captured = capsys.readouterr()
+    assert "  失敗: 2026-11-18 example ダウンロードが始まりませんでした" in captured.out
+    assert "  失敗: 2026-11-02 example 打ち切りのため処理していません" in captured.out
+    if keep_browser:
+        assert captured.err == (
+            "  ダウンロードを確かめられずに打ち切りました。Chrome を閉じてから取り直してください\n"
+        )
+        assert env.terminated == []
+    else:
+        assert captured.err == ""
+        assert "  Chrome を終了しました" in captured.out.splitlines()
+        assert env.terminated == [[CLAUDE_PID]]
+
+
+@pytest.mark.parametrize("keep_browser", [True, False])
+def test_collect_receipt_rejects_a_manifest_from_another_run(receipt_env, capsys, keep_browser):
+    """計画と合わない結果を拒否し、Cookie の期限の表示と Chrome の後始末を行う。"""
+    env = receipt_env
+    env.ext.manifest_run_id = "corp-receipts-20261202-101501"
+    env.ext.export_session = _session("2026-12-16T08:00:45.000Z", page=None, api=None)
+    extra = ["--keep-browser"] if keep_browser else []
+    assert _collect_receipt(env, "--org", "example", *extra) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "  manifest の run_id・action・from・to が実行の計画と合いません。配置しません\n"
+    assert "  ログインの Cookie の期限: 2026-12-16 17:00（あと 14 日）" in captured.out
+    assert "  配置" not in captured.out
+    assert "  失敗:" not in captured.out
+    assert not env.output_dir.exists()
+    assert env.terminated == ([] if keep_browser else [[CLAUDE_PID]])
+
+
+def test_collect_receipt_reports_each_new_space_before_the_result(receipt_env, capsys):
+    """繰り返された途中経過を飛ばし、次に増えたスペースは結果より前に表示する。"""
+    env = receipt_env
+    env.ext.receipt_progress_steps = (1, 1, 2)
+    assert _collect_receipt(env, "--org", "example2") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[4:8] == [
+        "  example2/main: 請求書 24 行・期間内 1 件（取得 1・失敗 0）",
+        "  example2/second: 請求書 24 行・期間内 1 件（取得 1・失敗 0）",
+        f"  配置: 2026-11-18 example2/main → 2026-11-18_example2-main_{RECEIPT_FILENAME}",
+        f"  配置: 2026-11-18 example2/second → 2026-11-18_example2-second_{RECEIPT_FILENAME}",
+    ]
+    assert env.clock.now == 8
+
+
+def test_collect_receipt_refuses_a_profile_in_use(receipt_env, capsys):
+    """使用中のプロファイルの案内を出し、Chrome を起動しない。"""
+    env = receipt_env
+    with claude_export.profile_lock(env.staging, "corp"):
+        assert _collect_receipt(env, "--org", "example") == 1
+    assert "プロファイル corp は別の実行が使用中です" in capsys.readouterr().err
+    assert env.ext.commands == [] and env.listed == [] and env.terminated == []
+    assert not list(env.staging.glob("corp-receipts-*"))
+
+
+def test_collect_receipt_continues_after_an_unready_profile(receipt_env, capsys):
+    """最初のプロファイルを起動できなくても、次のプロファイルは取得する。"""
+    env = receipt_env
+    _receipt_permission(env, "corp", None)
+    assert _collect_receipt(env) == 1
+    captured = capsys.readouterr()
+    assert "プロファイル corp に、領収書のページからの自動ダウンロードの許可がありません" in captured.err
+    assert [spec["run_id"] for spec in env.ext.specs] == ["group-receipts-20261202-101500"]
+    assert sorted(path.name for path in env.output_dir.iterdir()) == [
+        f"{RECEIPT_DATE}_org-a_{RECEIPT_FILENAME}",
+    ]
+    assert not list(env.staging.glob("corp-receipts-*"))
+
+
+def test_collect_claude_import_rejects_a_receipt_run(receipt_env, capsys):
+    """領収書の実行を取り込もうとしたときは取り直しを案内する。"""
+    env = receipt_env
+    assert _collect_receipt(env, "--org", "example") == 0
+    capsys.readouterr()
+    [spec] = env.ext.specs
+    env.input_dir.mkdir()
+    assert _collect_claude(env, "--import", spec["run_id"]) == 1
+    assert capsys.readouterr().err == (
+        "エラー: 領収書の取得の実行は --import できません"
+        "（collect --source receipt で取り直してください）\n"
+    )
+    assert not list(env.input_dir.iterdir())
+
+
+@pytest.mark.parametrize("extra", [
+    pytest.param({}, id="missing-spec"),
+    pytest.param({"spec": "receipts"}, id="not-a-dict"),
+    pytest.param({"spec": {"action": "list-orgs"}}, id="another-action"),
+])
+def test_collect_claude_import_preserves_the_error_for_a_broken_spec(receipt_env, capsys, extra):
+    """対象を読めない既存の実行記録では、これまでどおりのエラーを表示する。"""
+    env = receipt_env
+    run_id = "corp-current-20261007-120000"
+    path = claude_export.run_record_path(env.staging, run_id)
+    path.parent.mkdir(parents=True)
+    claude_export.write_run_record(path, {
+        "run_id": run_id, "profile": "corp", "mode": "current", "month": "2026-10", **extra,
+    })
+    env.input_dir.mkdir()
+    assert _collect_claude(env, "--import", run_id) == 1
+    assert capsys.readouterr().err == "エラー: run.json の spec に対象（orgs）がありません\n"
+    assert not list(env.input_dir.iterdir())
+
+
+def test_collect_receipt_requires_chrome(receipt_env, capsys):
+    """設定された Chrome が見つからなければ既存の案内を表示する。"""
+    env = receipt_env
+    env.chrome.unlink()
+    assert _collect_receipt(env) == 1
+    assert capsys.readouterr().err == (
+        f"エラー: Chrome が見つかりません: {env.chrome}"
+        "（claude_export.chrome_path を確認してください）\n"
+    )
+    assert env.ext.commands == []
+    assert not env.staging.exists()
+
+
+@pytest.mark.parametrize(("outcome", "code"), [
+    pytest.param(_receipt_space(_receipt_download()), 0, id="success"),
+    pytest.param(_receipt_space(_receipt_failure("receipt button not found")), 1, id="button"),
+    pytest.param(_receipt_space(_receipt_failure("invoice page not opened")), 1, id="navigation"),
+    pytest.param({"ok": False, "reason": "unexpected button in invoice section"}, 1, id="section"),
+])
+def test_collect_receipt_keeps_sensitive_log_text_out_of_output_and_run_record(
+    receipt_env, capsys, outcome, code,
+):
+    """成功と三つの失敗で、拡張機能のログを実行の控えやコマンドの出力に写さない。"""
+    env = receipt_env
+    env.ext.receipt_log = [" ".join(RECEIPT_MARKERS)]
+    env.ext.receipt_outcomes["example"] = outcome
+    assert _collect_receipt(env, "--org", "example") == code
+    captured = capsys.readouterr()
+    [spec] = env.ext.specs
+    record_path = claude_export.run_record_path(env.staging, spec["run_id"])
+    record = record_path.read_text(encoding="utf-8")
+    for marker in RECEIPT_MARKERS:
+        assert marker not in captured.out + captured.err + record
+    _assert_receipt_run_records(env, orgs=["example"])
+
+
+def test_collect_receipt_hides_an_invalid_filename(receipt_env, capsys):
+    """名前の検証に失敗した領収書は、元の名前を出力せず失敗にする。"""
+    env = receipt_env
+    invalid = "MARKERTOKEN invalid.pdf"
+    env.ext.receipt_outcomes["example"] = _receipt_space(
+        _receipt_download(invalid, content=None),
+    )
+    assert _collect_receipt(env, "--org", "example") == 1
+    captured = capsys.readouterr()
+    assert "  失敗: 2026-11-18 example ファイル名が想定の形ではありません" in captured.out
+    assert invalid not in captured.out + captured.err
+    assert "MARKERTOKEN" not in captured.out + captured.err
+    assert not env.output_dir.exists()

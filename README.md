@@ -23,9 +23,9 @@ Claude Team プラン（Standard / Premium シート）のシート最適化分�
 
 macOS / Windows / Linux で動作確認済み。必須なのは [uv](https://docs.astral.sh/uv/) のみで、
 Python（3.11 以上）は uv が用意します。レポートの考察を自動執筆する機能を使う場合は
-ローカルの Claude Code CLI も必要です。claude.ai から CSV を取得する機能
-（`collect --source claude`）を使う場合は Google Chrome も必要です（この機能の実機での
-確認は macOS）。
+ローカルの Claude Code CLI も必要です。claude.ai からの CSV 取得（`collect --source claude`）と、
+請求書の領収書の取得（`collect --source receipt`）には Google Chrome が必要です（どちらも
+実機での確認は macOS）。
 
 OpenTelemetry の月の集計の取得（`collect --source otel`）は、イベントを BigQuery に
 貯めている組織だけが使う任意の機能で、Google Cloud SDK の `bq` と認証・権限が必要です。
@@ -79,6 +79,8 @@ seat-analyzer --version
    `config.yaml` に設定した組織では、`seat-analyzer collect --source claude` で 3 種の CSV の
    取得と配置をまとめて行えます（任意。専用プロファイルの Google Chrome を使う。設定は
    [docs/setup.md](docs/setup.md) の「claude.ai からの CSV 取得を設定する」）。
+   同じ設定で `seat-analyzer collect --source receipt` を使うと、請求書の領収書（PDF）を
+   指定したフォルダへ保存できます。
    macOS では週次・月次の取得を launchd で定期実行する雛形が `examples/launchd/` にあります
    （設定は [docs/setup.md の「定期実行を設定する（macOS・任意）」](docs/setup.md#定期実行を設定するmacos任意)）。
 
@@ -119,9 +121,9 @@ seat-analyzer --version
 
 | ドキュメント | 内容 |
 | --- | --- |
-| [docs/setup.md](docs/setup.md) | ゼロから動く状態にするまでのセットアップ手順（Claude Code に実行させる形式）、claude.ai からの CSV 取得の設定、定期実行の雛形（macOS） |
-| [docs/usage.md](docs/usage.md) | 入力データの構成、複数スペースの組織、CSV のエクスポート手順、月次運用、GitHub の PR メタデータの収集、claude.ai からの CSV 取得、速報モード |
-| [docs/reference.md](docs/reference.md) | レポート各セクションと複数スペースの組織の読み方、人 × 月・チーム × 月の表の列と adoption-report の読み方、追加クレジットの上限、GitHub 分析の有効化、claude.ai からの CSV 取得の設定、判定ロジックの前提、判定の版と移行 |
+| [docs/setup.md](docs/setup.md) | ゼロから動く状態にするまでのセットアップ手順（Claude Code に実行させる形式）、claude.ai からの CSV と領収書の取得の設定、定期実行の雛形（macOS） |
+| [docs/usage.md](docs/usage.md) | 入力データの構成、複数スペースの組織、CSV のエクスポート手順、月次運用、GitHub の PR メタデータの収集、claude.ai からの CSV 取得、請求書の領収書の取得、速報モード |
+| [docs/reference.md](docs/reference.md) | レポート各セクションと複数スペースの組織の読み方、人 × 月・チーム × 月の表の列と adoption-report の読み方、追加クレジットの上限、GitHub 分析の有効化、claude.ai からの CSV 取得の設定、請求書の領収書の取得の仕様、判定ロジックの前提、判定の版と移行 |
 | [docs/tooling.md](docs/tooling.md) | 考察の自動執筆（`discuss`）と公開テキストの検査（`check-text`） |
 | [CHANGELOG.md](CHANGELOG.md) | バージョンごとの変更履歴 |
 

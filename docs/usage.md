@@ -552,6 +552,56 @@ Cookie が見つからないときや期限が分からないときは `ログ�
 ログインし直せるようにしている（消すのはセッションの Cookie だけで、組織の切替などに使う
 他の Cookie は残す）。ログインしたら Chrome を閉じる。次回の取得から有効になる。
 
+## 請求書の領収書の取得（有効にした組織のみ）
+
+`seat-analyzer collect --source receipt` は、管理画面の請求のページにある請求書ごとの
+領収書（PDF）を、指定したフォルダへ置く。領収書は分析用の `input/` と分けて管理する。
+
+CSV の取得と同じ `claude_export` の設定と専用の Chrome プロファイルを使う。初回の設定は
+[setup.md](./setup.md#claudeai-からの-csv-取得を設定する任意) を参照。既に使っている
+プロファイルでは、領収書のページからの自動ダウンロードを許可するために
+`seat-analyzer collect --source claude --finish-setup <名前>` を 1 回やり直す。
+
+```sh
+seat-analyzer collect --source receipt --month 2026-11 --output-dir /path/to/receipts
+seat-analyzer collect --source receipt --date 2026-11-18 --org example --output-dir /path/to/receipts
+seat-analyzer collect --source receipt --month 2026-11 --output-dir /path/to/receipts --dry-run
+```
+
+`--output-dir` は必須。保存先が無ければ配置のときに作る。`--dry-run` では対象・期間・
+保存先を表示する。請求書が期間に入るかは、表の各行で日付として読める最も左のセル
+（請求の日付）で決める。右に支払期限などの日付が並んでいても、判定に使うのは請求の
+日付だけ。指定できるのは当月までの月、または今日までの日。過去の月も、請求のページの
+表に載っていれば取得できる。
+
+保存する名前は `<日付>_<組織>[-<workspace>]_<元のファイル名>`。保存先に同じ名前が
+あれば、そのファイルを保って「取得済み」と表示する。表示例は次のとおり。
+
+```text
+期間: 2026-11-01〜2026-11-30
+保存先: /path/to/receipts
+profile corp: 領収書
+  Chrome を起動しました（run_id corp-receipts-20261203-101500）。進み具合はブラウザの実行ページにも表示されます
+  example: 請求書 24 行・期間内 2 件（取得 2・失敗 0）
+  example2/main: 請求書 12 行・期間内 0 件（取得 0・失敗 0）
+  配置: 2026-11-18 example → 2026-11-18_example_Receipt-0000-0000-0000.pdf
+  取得済み: 2026-11-02 example → 2026-11-02_example_Receipt-0000-0000-0001.pdf
+  対象なし: example2/main（期間に請求書がありません）
+  配置 1 件・取得済み 1 件・失敗 0 件
+  ログインの Cookie の期限: 2026-12-17 17:00（あと 14 日）
+  Chrome を終了しました
+```
+
+すべてのスペースと領収書が成功したときは終了コード 0、取得や配置に失敗があれば 1。
+「取得済み」と「対象なし」も成功に含む。未払いなどで領収書が無い請求書は、その 1 件を
+失敗として表示する。取得する PDF は領収書のみ。請求書そのものの PDF と定期実行の雛形への
+組み込みは対象外。
+
+時間切れや打ち切りが起きたときは、ブラウザの表示を確認し、Chrome を閉じてから取り直す。
+置き終えた領収書は「取得済み」になる。実機での確認は日本語表示で行った。英語表示の
+表記にも対応するが、実機では未検証。設定・オプション・失敗の理由は
+[reference.md](./reference.md#請求書の領収書の取得collect---source-receipt) を参照。
+
 ## OpenTelemetry の集計の取得（有効にした組織のみ）
 
 `organizations.<組織名>.otel` を設定した組織の1か月を BigQuery から取得する。

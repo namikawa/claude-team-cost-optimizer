@@ -1349,6 +1349,7 @@ def test_update_preferences_writes_the_settings_into_an_empty_profile(tmp_path):
         "profile": {"content_settings": {"exceptions": {"automatic_downloads": {
             PATTERN: {"expiration": "0", "last_modified": str(NOW_US), "model": 0,
                       "setting": 1},
+            RECEIPT_PATTERN: RECEIPT_ALLOW,
         }}}},
         "download": {
             "prompt_for_download": False,
@@ -1434,6 +1435,30 @@ def _automatic_downloads_preferences(downloads):
     return {"profile": {"content_settings": {"exceptions": {"automatic_downloads": downloads}}}}
 
 
+@pytest.mark.parametrize("existing", [
+    pytest.param({}, id="missing"),
+    pytest.param({RECEIPT_PATTERN: {"last_modified": "1", "setting": 1}}, id="chrome-prompt"),
+])
+def test_update_preferences_adds_or_replaces_the_receipt_permission(tmp_path, existing):
+    """ほかの設定が済んでいても領収書の許可を書き、変更ありと報告する。"""
+    prefs = {}
+    update_preferences(prefs, staging_dir=tmp_path, now_chrome_us=NOW_US - 1)
+    downloads = {PATTERN: dict(RECEIPT_ALLOW, last_modified=str(NOW_US - 1)), **existing}
+    prefs.update(_automatic_downloads_preferences(downloads))
+    assert update_preferences(prefs, staging_dir=tmp_path, now_chrome_us=NOW_US)
+    assert downloads == {
+        PATTERN: dict(RECEIPT_ALLOW, last_modified=str(NOW_US - 1)),
+        RECEIPT_PATTERN: RECEIPT_ALLOW,
+    }
+
+
+def test_preferences_ready_without_the_receipt_permission(tmp_path):
+    """CSV の起動前の確認は領収書の許可を必要としない。"""
+    prefs = {"download": {"default_directory": str(tmp_path)}}
+    assert not claude_export.receipt_downloads_allowed(prefs)
+    assert preferences_ready(prefs, tmp_path)
+
+
 @pytest.mark.parametrize("with_null", [False, True])
 def test_allow_receipt_downloads_creates_permission_and_is_idempotent(with_null):
     """空または null のプロファイルに許可を書き、同じ許可を再度書かない。"""
@@ -1447,9 +1472,12 @@ def test_allow_receipt_downloads_creates_permission_and_is_idempotent(with_null)
 
 def test_allow_receipt_downloads_keeps_existing_settings(tmp_path):
     """CSV の許可・ダウンロード先・ほかのキーに触れない。"""
-    prefs = _automatic_downloads_preferences({"https://example.com:443,*": {"setting": 2}})
+    prefs = _automatic_downloads_preferences({
+        PATTERN: dict(RECEIPT_ALLOW, last_modified=str(NOW_US - 1)),
+        "https://example.com:443,*": {"setting": 2},
+    })
     prefs["browser"] = {"has_seen_welcome_page": True}
-    update_preferences(prefs, staging_dir=tmp_path, now_chrome_us=NOW_US - 1)
+    prefs["download"] = {"default_directory": str(tmp_path)}
     before = json.loads(json.dumps(prefs))
     assert claude_export.allow_receipt_downloads(prefs, now_chrome_us=NOW_US)
     downloads = prefs["profile"]["content_settings"]["exceptions"]["automatic_downloads"]
