@@ -205,7 +205,7 @@ members-info の未登録・読み取り失敗を検査する。`doctor` も未�
 1. スペンドレポート（必須） — Owner / Primary Owner のみ
    - claude.ai 左下のイニシャル → Settings > Analytics（対象組織の workspace で）
    - 「How much is Claude costing?」セクション → Export spend report
-   - 期間は Custom で前月1日〜末日 を指定
+   - 期間は Custom で対象月の1日から末日までを指定する（通常の月次運用では前月）
    - ダウンロードした CSV をそのままのファイル名で `input/<組織名>/spend/` に置く
      （従来レイアウトの場合。入れ子レイアウトでは `input/<組織名>/<workspace名>/spend/`）
 2. メンバー一覧（必須）
@@ -462,10 +462,15 @@ Chrome の実行ページ（seat-analyzer export）に進み具合が表示さ�
 
 失敗したとき:
 
-- 失敗した種別のファイルは staging（既定 `~/.seat-analyzer/exports/<run_id>/`）に残る。
+- Claude Code の CSV は1回だけエクスポートする。120秒以内にダウンロードの開始を確認できなければ
+  `download did not start` と記録する。遅れて届く CSV の取り違えを防ぐため、同じプロファイルで
+  今回予定していた残りの CSV は取得せず、1件ずつ失敗として表示する。取得済みの CSV は通常どおり
+  検証・配置し、次のプロファイルへ進む。未取得分は、同じプロファイルの専用 Chrome が終了したことを確認し、
+  元の対象月と組織を指定して取り直す。[未取得の CSV を取り直す](./setup.md#未取得の-csv-を取り直す)
+- ダウンロード済みでも配置に失敗したファイルは staging（既定 `~/.seat-analyzer/exports/<run_id>/`）に残る。
   表示された理由とパスで中身を確かめる（理由の読み方は [setup.md](./setup.md) の
   トラブル）
-- 時間切れのときは Chrome を終了させない。ブラウザの表示を確認し、取得が終わったら
+- コマンドが実行結果の到着を待っている間に時間切れになったときは Chrome を終了させない。ブラウザの表示を確認し、取得が終わったら
   `seat-analyzer collect --source claude --import <run_id>` で検証と配置だけをやり直す
   （ブラウザは起動しない。検証はその実行の対象月で行う）。実行ページが開かないときは
   [setup.md](./setup.md) のトラブルを参照する

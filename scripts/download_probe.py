@@ -39,17 +39,13 @@ def extracted_source() -> tuple[str, dict]:
     source = raw.decode("utf-8")
     patterns = {
         "WAIT": r"^const WAIT = \{.*?^\};$",
-        "sleep": r"^const sleep = .*;$",
-        "basename": r"^const basename = .*;$",
+        **{name: rf"^const {name} = [^\n]*;$" for name in ("sleep", "basename", "errorText")},
     }
-    for name in ("trackDownload", "waitUntil", "exportWith", "saveJson"):
+    for name in ("trackDownload", "downloadError", "exportWith", "saveJson"):
         patterns[name] = rf"^(?:async )?function {name}\([^\n]*\) \{{.*?^\}}$"
     chunks = {}
     for name, pattern in patterns.items():
         matches = re.findall(pattern, source, re.MULTILINE | re.DOTALL)
-        # 一行宣言は DOTALL による他行への拡大を許さない。
-        if name in ("sleep", "basename"):
-            matches = re.findall(pattern.replace(".*", "[^\\n]*"), source, re.MULTILINE)
         if len(matches) != 1:
             raise ValueError(f"原文抽出が一意ではありません: {name}")
         chunks[name] = matches[0]
@@ -171,7 +167,7 @@ def serve(root: Path) -> None:
                               else "LATE_FIRST" if mode == "late" and number == 1
                               else "RETRY" if mode == "late" else "TARGET")
                     delay = (0.8 if mode in ("same", "foreign") and number == 2 else
-                             6.5 if mode == "late" and number == 1 else
+                             10 if mode == "late" and number == 1 else
                              5 if mode == "next" else 0)
                     record = {"case": case, "number": number, "marker": marker,
                               "origin_port": self.server.server_port,

@@ -106,7 +106,6 @@ const WAIT = {
   orgConfirm: 15000,     // 組織の切替の確認
   button: 60000,         // ボタンが現れて有効になるまで
   download: 120000,      // ダウンロードの完了
-  codeRetry: 8000,       // Claude Code のエクスポートを押し直すまで
   savedFile: 30000,      // progress.json・manifest.json・orgs.json・session.json の保存
   loginState: 20000,     // ログインの確認で、ページの状態（アプリかログイン画面）が定まるまで
   api: 10000,            // API（/api/organizations）の読み取り
@@ -115,8 +114,6 @@ const WAIT = {
   receiptButton: 30000,  // 領収書のボタンが現れるまで
 };
 const RECEIPT_MORE_LIMIT = 50;
-// Claude Code のエクスポートを押し直す回数の上限
-const CODE_RETRIES = 3;
 // 操作の前に置く待ち（ミリ秒）。毎回この範囲の一様乱数で選び、取得の操作が一定の間隔で
 // 並ばないようにする
 const PAUSE = {
@@ -766,18 +763,12 @@ function trackDownload(timeoutMs, knownId = null) {
   check();
   return {
     promise,
-    created: () => id !== null,
     dispose: () => finish(rejectFn, new Error("stopped")),
   };
 }
 
 function downloadError(message, downloadReason) {
   return Object.assign(new Error(message), { downloadReason });
-}
-
-async function waitUntil(predicate, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline && !predicate()) await sleep(250);
 }
 
 // ページの操作の結果を確かめる（失敗なら理由を投げる）
@@ -787,28 +778,27 @@ function expectOk(outcome, what) {
   throw new Error(outcome && outcome.reason ? outcome.reason : `${what} failed`);
 }
 
-// routing を置いてからページのダウンロードを起こし、保存されたファイル名を返す。
-// retries を渡すと、retryAfterMs の間にダウンロードが始まらなければ押し直す
-async function exportWith(prefix, trigger, { retries = 0, retryAfterMs = 0 } = {}) {
+// routing を置いてからページのダウンロードを一度だけ起こし、保存されたファイル名を返す。
+async function exportWith(prefix, trigger) {
   await chrome.storage.session.set({ routing: { prefix } });
-  const tracker = trackDownload(WAIT.download);
-  let reclicked = false;
+  let tracker;
+  let failed = false;
   try {
+    tracker = trackDownload(WAIT.download);
     await trigger();
-    for (let i = 1; i <= retries && !tracker.created(); i++) {
-      await waitUntil(tracker.created, retryAfterMs);
-      if (tracker.created()) break;
-      log(`  no download after ${retryAfterMs / 1000}s; clicking again (${i}/${retries})`);
-      reclicked = true;
-      await trigger();
-    }
     const item = await tracker.promise;
     return { filename: basename(item.filename) };
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    tracker.dispose();
-    // 押し直したときは遅れて始まったダウンロードも同じ場所へ入るよう、少し待ってから外す
-    if (reclicked) await sleep(3000);
-    await chrome.storage.session.remove("routing");
+    tracker?.dispose();
+    try {
+      await chrome.storage.session.remove("routing");
+    } catch (error) {
+      if (!failed) throw error;
+      log(`routing not removed: ${errorText(error)}`);
+    }
   }
 }
 
@@ -937,7 +927,7 @@ async function exportCode(tabId, org) {
   return exportWith(prefixFor(org, "code"), async () => {
     await pauseBeforeClick();
     expectOk(await exec(tabId, clickButton, [EXPECTED_PAGE.code, LABEL.codeExport, null, WAIT.button]), "export button");
-  }, { retries: CODE_RETRIES, retryAfterMs: WAIT.codeRetry });
+  });
 }
 
 const EXPORTERS = { members: exportMembers, spend: exportSpend, code: exportCode };
@@ -1205,31 +1195,42 @@ async function runReceipts(spec, tabId) {
 async function runExport(spec, tabId) {
   const total = spec.orgs.reduce((n, org) => n + org.kinds.length, 0);
   const head = `${runId}（${MODE_TEXT[runMode]}）`;
+  let skipReason;
   for (const org of spec.orgs) {
     const kinds = KINDS.filter((kind) => org.kinds.includes(kind));
-    setStatus(`${head}: ${org.dir} の組織に切り替えています`);
-    try {
-      await switchOrg(tabId, org);
-      log(`[${org.dir}] organization switched`);
-    } catch (e) {
-      // 切替を確かめられない組織は丸ごと飛ばす（別の組織のデータを保存しないため）
-      const reason = errorText(e);
-      log(`[${org.dir}] skipped: ${reason}`);
-      for (const kind of kinds) results.push({ dir: org.dir, kind, ok: false, reason });
-      await saveProgress();
-      continue;
-    }
-    // 種別ごとに独立して行う（1 つの失敗で残りを飛ばさない）
-    for (const kind of kinds) {
-      setStatus(`${head}: ${org.dir} ${kind}（${results.length + 1}/${total}）`);
+    if (!skipReason) {
+      setStatus(`${head}: ${org.dir} の組織に切り替えています`);
       try {
-        const saved = await EXPORTERS[kind](tabId, org);
-        results.push({ dir: org.dir, kind, ok: true, ...saved });
-        log(`[${org.dir}] ${kind}: ok ${saved.filename}`);
+        await switchOrg(tabId, org);
+        log(`[${org.dir}] organization switched`);
       } catch (e) {
+        // 切替を確かめられない組織は丸ごと飛ばす（別の組織のデータを保存しないため）
         const reason = errorText(e);
-        results.push({ dir: org.dir, kind, ok: false, reason });
-        log(`[${org.dir}] ${kind}: failed ${reason}`);
+        log(`[${org.dir}] skipped: ${reason}`);
+        for (const kind of kinds) results.push({ dir: org.dir, kind, ok: false, reason });
+        await saveProgress();
+        continue;
+      }
+    }
+    for (const kind of kinds) {
+      if (skipReason) {
+        results.push({ dir: org.dir, kind, ok: false, reason: skipReason });
+        log(`[${org.dir}] ${kind}: skipped ${skipReason}`);
+      } else {
+        setStatus(`${head}: ${org.dir} ${kind}（${results.length + 1}/${total}）`);
+        try {
+          const saved = await EXPORTERS[kind](tabId, org);
+          results.push({ dir: org.dir, kind, ok: true, ...saved });
+          log(`[${org.dir}] ${kind}: ok ${saved.filename}`);
+        } catch (e) {
+          const reason = errorText(e);
+          results.push({ dir: org.dir, kind, ok: false, reason });
+          log(`[${org.dir}] ${kind}: failed ${reason}`);
+          // 遅れて始まった Code のダウンロードを後続の取得で拾わない。
+          if (kind === "code" && e?.downloadReason === "download did not start") {
+            skipReason = "not processed after Claude Code download did not start";
+          }
+        }
       }
       await saveProgress();
     }

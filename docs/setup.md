@@ -537,7 +537,7 @@ Claude Code analytics）を、`seat-analyzer collect --source claude` で取得�
   やり直す。時間が足りないだけなら `--timeout <分>` で待ち時間を延ばす。実行ページが開かず
   claude.ai のタブだけが残っているときは、その起動で拡張機能が外れた可能性があるので
   （Chrome の更新の後など）、`chrome://extensions` を確かめ、外れていれば手順 2 をやり直す
-- 「失敗: <組織> <種別> <理由>（<パス>）」: その種別は配置していない。他の種別は配置される
+- 「失敗: <組織> <種別> <理由>（<パス>）」: その種別は配置していない。取得と検証に成功した CSV は配置される
   - 英語の理由は拡張機能が管理画面の操作で失敗したもの（例: `spend report unavailable`）。
     `organization switch not confirmed` は、開いたページが対象の組織を表示していることを
     確かめられなかったもの。組織を切り替えた直後なら、その組織の種別をすべて飛ばす。
@@ -545,6 +545,9 @@ Claude Code analytics）を、`seat-analyzer collect --source claude` で取得�
     括弧のパス（staging の実行ディレクトリ）の `manifest.json` の `log` に経過が残る。
     エクスポートのボタンが見つからなかったときは、そのページにあったボタンの表記も残る
     （画面の表記が変わったときの手がかりになる）
+  - Claude Code の `download did not start` は、120秒待ってもダウンロードの開始を確認できなかったもの。
+    `not processed after Claude Code download did not start` は、その後に同じプロファイルで予定していた取得を飛ばしたもの。
+    [未取得の CSV を取り直す](#未取得の-csv-を取り直す) の手順で対象の組織を再取得する
   - 日本語の理由（ヘッダ・組織 UUID・期間）は、ダウンロードしたファイルが種別・組織・対象月に
     合わず配置しなかったもの。括弧のパスにファイルが残っているので中身を確かめる
   - 「配置先のディレクトリがありません」は、`init-org` で組織ディレクトリを作ってから
@@ -555,6 +558,16 @@ Claude Code analytics）を、`seat-analyzer collect --source claude` で取得�
   待ってから実行する（ロックは実行が終わると外れる）
 - 実行ページに「別の実行（<run_id>）が進行中です」と出て何もしない: 同じ Chrome で別の
   取得が進んでいる。その取得が終わってから実行し直す
+
+### 未取得の CSV を取り直す
+
+1. 前回の実行が完了し、取得・検証に成功した CSV が配置されたことを確認する。コマンドが先に時間切れに
+   なった場合は、ブラウザの実行ページに「完了」が出てから `seat-analyzer collect --source claude --import <run_id>` で配置する。
+2. 前回と同じプロファイルの専用 Chrome がまだ開いていれば終了する。`--keep-browser` を指定したときや
+   コマンドが先に時間切れになったときは Chrome が残る。終了してから取り直すことで、前回の遅れた CSV を次の取得で拾うのを防ぐ。
+3. 未取得の組織を `--org`、元の対象月を `--month YYYY-MM` で指定する。たとえば2026年12月に組織 `example` の11月分を取り直す場合は
+   `seat-analyzer collect --source claude --month 2026-11 --org example` を実行する。
+   対象月が前月より古い場合は、[月次運用手順](./usage.md#月次運用手順毎月月初組織ごとに実施) に沿って手動で取得・配置する。
 
 ## 定期実行を設定する（macOS・任意）
 

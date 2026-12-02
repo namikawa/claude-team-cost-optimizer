@@ -96,14 +96,13 @@ function setupBrowser() {
   let currentCase = "setup";
   let sequence = 0;
   let runId = null;
-  // 原文 saveJson が参照する変数と exportWith の診断出力。
-  window.log = (message) => record("production_log", {message});
   const record = (event, data = {}) => {
     const row = {sequence: ++sequence, at: new Date().toISOString(),
       ms: performance.now(), case: currentCase, event, ...data};
     events.push(row);
     output.textContent += JSON.stringify(row) + "\n";
   };
+  globalThis.log = (message) => record("production_log", {message});
   const itemFields = (item) => ({id: item.id, url: item.url, finalUrl: item.finalUrl,
     referrer: item.referrer, filename: item.filename, state: item.state, error: item.error,
     byExtensionId: item.byExtensionId, mime: item.mime, startTime: item.startTime, endTime: item.endTime});
@@ -238,13 +237,20 @@ function setupBrowser() {
         }));
       }
       const late = stamp + "_late";
-      await withCase(late, async () => {
-        const first = await exportWith(late + "/first", () => pageDownload(target.id, downloadUrl(late, "late")),
-          {retries: 1, retryAfterMs: 1000});
+      const firstUrl = downloadUrl(late, "late");
+      const nextUrl = downloadUrl(late + "_next", "next");
+      const lateRow = await withCase(late, async () => {
+        const first = await exportWith(late + "/first", () => pageDownload(target.id, firstUrl));
         record("next_export_start");
-        const next = await exportWith(late + "/next", () => pageDownload(target.id, downloadUrl(late + "_next", "next")));
+        const next = await exportWith(late + "/next", () => pageDownload(target.id, nextUrl));
         return {first, next};
       });
+      lateRow.single_click = !lateRow.error && lateRow.requests.length === 2 &&
+        lateRow.requests.filter(({case: name}) => name === late).length === 1 &&
+        lateRow.requests.filter(({case: name}) => name === late + "_next").length === 1 &&
+        lateRow.trackers.length === 2 && lateRow.trackers[0].returned?.url === firstUrl &&
+        lateRow.trackers[1].returned?.url === nextUrl;
+      record("late_single_click", {observed: lateRow.single_click});
       for (let attempt = 1; attempt <= 3; attempt++) {
         const name = stamp + "_json_" + attempt;
         await withCase(name, async () => {
