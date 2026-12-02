@@ -2,7 +2,7 @@
 
 CSV と同じ設定から対象を選び、期間を決めてプロファイルごとの実行を組み立てる。
 拡張機能の manifest と途中経過は計画と照合し、検証に通った PDF を指定先へ配置する。
-ブラウザの操作と取得・配置の CLI への結線は Step 79 で行う。
+ブラウザの操作は同梱の拡張機能が行う。取得・配置の CLI への結線はまだ無い。
 """
 
 import calendar
@@ -27,7 +27,7 @@ MONTH_RE = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _FILENAME_RE = re.compile(r"[A-Za-z0-9._-]+\.pdf")
 RECEIPTS_DIR = "receipts"
-_ACTION = "receipts"
+ACTION = "receipts"
 _PDF_HEADER = b"%PDF-"
 _PDF_END = b"%%EOF"
 _PDF_WHITESPACE = b"\x00\t\n\x0c\r "
@@ -42,6 +42,53 @@ MISSING_FILE = "staging にファイルがありません"
 SIZE_MISMATCH = "ファイルの大きさが記録と違います"
 INVALID_PDF = "PDF ではありません"
 MISSING_PDF_END = "PDF の終わり（%%EOF）がありません"
+
+# 拡張機能が記録する固定の理由と、利用者への表示に使う文
+EXTENSION_REASONS: dict[str, str] = {
+    "organization switch not confirmed": "組織の切替を確認できませんでした",
+    "sign-in or security verification not completed within 10 minutes": (
+        "ログインかセキュリティ検証が 10 分以内に終わりませんでした"
+    ),
+    "other organization seen": "請求のページで別の組織の通信がありました",
+    "unexpected page": "想定と違うページが開いていました",
+    "page not readable": "ページを読めませんでした",
+    "invoice table not found": "請求書の表が見つかりませんでした",
+    "multiple invoice tables": "請求書の表が複数ありました",
+    "invoice table did not settle": "請求書の表の読み込みが終わりませんでした",
+    "invoice section not found": "請求書の表の区画を決められませんでした",
+    "unexpected button in invoice section": "請求書の表の区画に想定外のボタンがありました",
+    "row date not readable": "日付を読めない行がありました",
+    "load more button not clickable": "続きを読み込むボタンを押せる状態ではありませんでした",
+    "load more did not add rows": "続きを読み込んでも行が増えませんでした",
+    "load more limit reached": "続きの読み込みが上限の回数に達しました",
+    "invoice link not found": "行に領収書のページへのリンクがありませんでした",
+    "multiple invoice links": "行に領収書のページへのリンクが複数ありました",
+    "invoice page not opened": "領収書のページを開けませんでした",
+    "invoice page has a form": "領収書のページにフォームか入力欄がありました",
+    "receipt button not found": "領収書のボタンが見つかりませんでした",
+    "receipt button not clickable": "領収書のボタンを押せる状態ではありませんでした",
+    "click outcome unknown": "ボタンを押したかどうかを確かめられませんでした",
+    "download did not start": "ダウンロードが始まりませんでした",
+    "download did not finish": "ダウンロードが終わりませんでした",
+    "download interrupted": "ダウンロードが中断されました",
+    "download not confirmed": "ダウンロードの状態を確かめられませんでした",
+    "download saved to an unexpected place": "ダウンロードの保存先が想定と違いました",
+    "unexpected file name": "ファイル名が想定の形ではありませんでした",
+    "download size unknown": "ダウンロードの大きさを確かめられませんでした",
+    "duplicate file name": "同じ名前のファイルが複数届きました",
+    "not processed": "打ち切りのため処理していません",
+    "internal error": "拡張機能の中で想定外の失敗がありました",
+}
+
+# 遅れて届くファイルの取り違えを防ぐため、残りの取得を止める理由
+ABORT_REASONS: frozenset[str] = frozenset({
+    "click outcome unknown",
+    "download did not start",
+    "download did not finish",
+    "download interrupted",
+    "download not confirmed",
+    "download saved to an unexpected place",
+})
 
 
 def _parse_date(value: str, label: str) -> dt.date:
@@ -127,7 +174,7 @@ def run_spec(run: ReceiptRun, run_id: str) -> dict:
     """拡張機能へ渡す実行内容。期間の両端と、組織ごとの切替先 UUID と相対名を持つ。"""
     return {
         "run_id": run_id,
-        "action": _ACTION,
+        "action": ACTION,
         "from": run.start.isoformat(),
         "to": run.end.isoformat(),
         "orgs": [{"uuid": target.org_id, "dir": target.dir} for target in run.targets],
@@ -248,7 +295,7 @@ def read_manifest(path: Path) -> Manifest:
     run_id, action = data.get("run_id"), data.get("action")
     if not claude_export.is_run_id(run_id):
         raise ValueError(f"{where} run_id が不正です")
-    if action != _ACTION:
+    if action != ACTION:
         raise ValueError(f"{where} action が不正です")
     start = _manifest_date(data.get("from"), f"{where} from")
     end = _manifest_date(data.get("to"), f"{where} to")
@@ -272,7 +319,7 @@ def _matched_spaces(
     document: Manifest, run: ReceiptRun, run_id: str
 ) -> list[tuple[claude_export.ExportTarget, SpaceRecord | None]]:
     if (document.run_id, document.action, document.start, document.end) != (
-        run_id, _ACTION, run.start, run.end
+        run_id, ACTION, run.start, run.end
     ):
         raise ValueError("manifest の run_id・action・from・to が実行の計画と合いません")
     by_dir = {record.dir: record for record in document.orgs}

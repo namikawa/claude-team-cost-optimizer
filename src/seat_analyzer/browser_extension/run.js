@@ -1,23 +1,26 @@
-// 実行ページ。URL のフラグメントに載った実行内容（spec）に従って claude.ai の管理画面を操作し、
-// 結果を staging（Chrome の既定のダウンロード先）の <run_id>/ へ書き出す。
+// 実行ページ。URL のフラグメントに載った実行内容（spec）に従って管理画面と領収書のページを
+// 操作し、結果を staging（Chrome の既定のダウンロード先）の <run_id>/ へ書き出す。
 //
 //   取得          {run_id, mode: "current"|"previous", orgs: [{uuid, dir, kinds: ["members","spend","code"]}]}
+//   領収書の取得  {run_id, action: "receipts", from, to, orgs: [{uuid, dir}]}
 //   組織一覧      {run_id, action: "list-orgs"}
 //   ログインの確認 {run_id, action: "check-login"}
 //   再ログイン    {run_id, action: "login"}
 //
-// staging に書くもの（CSV は background.js が routing に従って振り分け、JSON は保存先を直接指定）:
+// staging に書くもの（CSV と PDF は background.js が routing に従って振り分け、JSON は保存先を直接指定）:
 //   <run_id>/<dir>/<kind_dir>/<元のファイル名>   ダウンロードした CSV
+//   <run_id>/<dir>/receipts/<元のファイル名>     ダウンロードした領収書
 //   <run_id>/progress.json                       各手順の後に上書きする途中経過（status: "running"）
 //   <run_id>/session.json                        ログインセッションの観測（ログインの確認と、取得の最後）
 //   <run_id>/manifest.json                       最後に書く結果（コマンドはこれを待つ）
 //   <run_id>/orgs.json                           組織一覧のとき
 //
-// claude.ai の上で押すのはエクスポート系のボタンと、支出レポートのダイアログの期間の選択・
-// ダウンロードだけで、設定を変える操作は持たない。通信先は claude.ai だけ。Cookie を書き換える
-// のは組織の切替（lastActiveOrg）と、再ログインで人が実行ページのボタンを押したときの
-// セッションの Cookie の削除だけ。セッションの Cookie は期限だけを見る（値はファイルにも
-// ログにも出さない）。
+// claude.ai で押すのは CSV の取得（エクスポート・支出レポートの期間の選択とダウンロード・
+// Claude Code の月送り）と、請求書の表の「さらに読み込む」だけ。領収書のページで押すのは
+// 「領収書をダウンロード」だけ。スクリプトを実行するのは claude.ai と領収書のページに限り、
+// PDF を配るホストとの通信はブラウザが行う。Cookie を書き換えるのは組織の切替（lastActiveOrg）
+// と、再ログインで人が実行ページのボタンを押したときのセッションの Cookie の削除だけ。
+// セッションの Cookie は期限だけを見る（値はファイルにもログにも出さない）。
 
 const ORIGIN = "https://claude.ai";
 const KINDS = ["members", "spend", "code"];
@@ -26,10 +29,60 @@ const PAGES = {
   members: `${ORIGIN}/admin-settings/members`,
   spend: `${ORIGIN}/analytics/overview`,
   code: `${ORIGIN}/analytics/claude-code`,
+  billing: `${ORIGIN}/admin-settings/billing`,
 };
+// ページの中の処理へ渡す確認条件。Chrome は引数のオブジェクトから値が null のキーを除く。
+// ログイン状態と組織一覧の確認は、path が文字列でなければパスを問わない
+const APP_PAGE = { origin: ORIGIN, path: null };
+const EXPECTED_PAGE = Object.fromEntries(
+  Object.entries(PAGES).map(([name, url]) => [name, { origin: ORIGIN, path: url.slice(ORIGIN.length) }]),
+);
 const MODE_TEXT = { current: "当月", previous: "前月" };
 // 取得のほかに受け付ける実行内容の action
 const ACTIONS = ["list-orgs", "check-login", "login"];
+const RECEIPTS_ACTION = "receipts";
+const RECEIPTS_DIR = "receipts";
+const RECEIPT_REASONS = new Set([
+  "organization switch not confirmed",
+  "sign-in or security verification not completed within 10 minutes",
+  "other organization seen",
+  "unexpected page",
+  "page not readable",
+  "invoice table not found",
+  "multiple invoice tables",
+  "invoice table did not settle",
+  "invoice section not found",
+  "unexpected button in invoice section",
+  "row date not readable",
+  "load more button not clickable",
+  "load more did not add rows",
+  "load more limit reached",
+  "invoice link not found",
+  "multiple invoice links",
+  "invoice page not opened",
+  "invoice page has a form",
+  "receipt button not found",
+  "receipt button not clickable",
+  "click outcome unknown",
+  "download did not start",
+  "download did not finish",
+  "download interrupted",
+  "download not confirmed",
+  "download saved to an unexpected place",
+  "unexpected file name",
+  "download size unknown",
+  "duplicate file name",
+  "not processed",
+  "internal error",
+]);
+const RECEIPT_ABORT_REASONS = new Set([
+  "click outcome unknown",
+  "download did not start",
+  "download did not finish",
+  "download interrupted",
+  "download not confirmed",
+  "download saved to an unexpected place",
+]);
 // ログインセッションの Cookie の名前（期限を見るのはこの名前のもの。再ログインの前には、
 // 名前がこれで始まる写しも含めて消す）
 const SESSION_COOKIE = "sessionKey";
@@ -57,7 +110,11 @@ const WAIT = {
   savedFile: 30000,      // progress.json・manifest.json・orgs.json・session.json の保存
   loginState: 20000,     // ログインの確認で、ページの状態（アプリかログイン画面）が定まるまで
   api: 10000,            // API（/api/organizations）の読み取り
+  receiptTable: 60000,   // 請求書の表が落ち着くまで
+  receiptMore: 30000,    // 続きを読み込んで行が増えるまで
+  receiptButton: 30000,  // 領収書のボタンが現れるまで
 };
+const RECEIPT_MORE_LIMIT = 50;
 // Claude Code のエクスポートを押し直す回数の上限
 const CODE_RETRIES = 3;
 // 操作の前に置く待ち（ミリ秒）。毎回この範囲の一様乱数で選び、取得の操作が一定の間隔で
@@ -77,8 +134,12 @@ const pauseMs = ([min, max]) => min + Math.floor(Math.random() * (max - min + 1)
 const errorText = (e) => String(e && e.message ? e.message : e);
 const basename = (path) => String(path || "").split(/[\\/]/).pop();
 
+// 操作で判定した理由と、ブラウザなどが投げた例外を区別する
+class OperationFailure extends Error {}
+
 let runId = null;
 let runMode = null;
+let receiptsRun = false;
 const results = [];
 
 function log(msg) {
@@ -105,10 +166,40 @@ function isDir(s) {
   return parts.length <= 2 && parts.every((p) => p !== "" && p !== "." && p !== ".." && !/[\\:\x00]/.test(p));
 }
 
+function receiptDate(s) {
+  if (typeof s !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(s) || s.startsWith("0000")) return null;
+  const date = new Date(`${s}T00:00:00Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== s ? null : date;
+}
+
+function receiptSpecProblem(spec) {
+  const from = receiptDate(spec.from);
+  if (!from) return "from";
+  const to = receiptDate(spec.to);
+  if (!to) return "to";
+  if (spec.from !== spec.to) {
+    const next = new Date(to.getTime());
+    next.setUTCDate(next.getUTCDate() + 1);
+    if (from.getUTCDate() !== 1 || spec.from.slice(0, 7) !== spec.to.slice(0, 7) || next.getUTCDate() !== 1) return "to";
+  }
+  if (!Array.isArray(spec.orgs) || spec.orgs.length === 0) return "orgs";
+  const dirs = new Set();
+  for (const org of spec.orgs) {
+    if (!org || typeof org !== "object" || Array.isArray(org) || typeof org.uuid !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(org.uuid)) return "orgs[].uuid";
+    if (!isDir(org.dir)) return "orgs[].dir";
+    const dir = org.dir.normalize("NFC").toLowerCase();
+    if (dirs.has(dir)) return "orgs[].dir";
+    dirs.add(dir);
+  }
+  return null;
+}
+
 function specProblem(spec) {
   if (!spec || typeof spec !== "object") return "not an object";
   if (!isPlainName(spec.run_id)) return "run_id";
   if (ACTIONS.includes(spec.action)) return null;
+  if (spec.action === RECEIPTS_ACTION) return receiptSpecProblem(spec);
   if (spec.action !== undefined) return "action";
   if (!["current", "previous"].includes(spec.mode)) return "mode";
   if (!Array.isArray(spec.orgs) || spec.orgs.length === 0) return "orgs";
@@ -150,7 +241,8 @@ async function releaseActiveRun(id) {
 
 // ---- タブ内で実行する関数（直列化されて渡るので外側の変数を参照しない） ----
 
-function pageState() {
+function pageState({ origin, path }) {
+  if (location.origin !== origin || (typeof path === "string" && location.pathname !== path)) return { state: "other" };
   const t = document.title;
   if (document.querySelector("#challenge-running, #cf-chl-widget, iframe[src*='challenges.cloudflare.com']") || /moment|セキュリティ検証/.test(t)) {
     return { state: "challenge", title: t };
@@ -163,7 +255,9 @@ function pageState() {
 
 // ボタンが現れるまで待つ。現れなければ、ページにあったボタンの表記（先頭の 20 件）を返す
 // （画面の表記が変わったときに、実行の記録から新しい表記を見つけられるようにする）
-async function waitForButton(pattern, timeoutMs) {
+async function waitForButton({ origin, path }, pattern, timeoutMs) {
+  const wrongPage = () => location.origin !== origin || (typeof path === "string" && location.pathname !== path);
+  if (wrongPage()) return { ok: false, reason: "unexpected page" };
   const re = new RegExp(pattern);
   const deadline = Date.now() + timeoutMs;
   let seen = [];
@@ -172,12 +266,15 @@ async function waitForButton(pattern, timeoutMs) {
     if (buttons.some((e) => re.test(e.innerText.trim()))) return { ok: true };
     seen = buttons.map((e) => e.innerText.trim()).filter(Boolean).slice(0, 20);
     await new Promise((r) => setTimeout(r, 500));
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
   }
   return { ok: false, seen };
 }
 
 // ボタンが現れて有効になるまで待ってから押す（データの読み込み中は無効のことがある）
-async function clickButton(pattern, scope, timeoutMs) {
+async function clickButton({ origin, path }, pattern, scope, timeoutMs) {
+  const wrongPage = () => location.origin !== origin || (typeof path === "string" && location.pathname !== path);
+  if (wrongPage()) return { ok: false, reason: "unexpected page" };
   const re = new RegExp(pattern);
   const deadline = Date.now() + timeoutMs;
   let b = null;
@@ -191,6 +288,7 @@ async function clickButton(pattern, scope, timeoutMs) {
       if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") break;
     }
     await new Promise((r) => setTimeout(r, 500));
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
   }
   if (!b) {
     const noDialog = scope === "dialog" && !document.querySelector("[role=dialog]");
@@ -204,12 +302,15 @@ async function clickButton(pattern, scope, timeoutMs) {
 
 // 支出レポートのダイアログで期間を選び、表示された日付範囲を返す。alwaysClick でなければ、
 // 既に選ばれている選択肢は押さない
-async function spendDialog(radioPattern, alwaysClick) {
+async function spendDialog({ origin, path }, radioPattern, alwaysClick) {
+  const wrongPage = () => location.origin !== origin || (typeof path === "string" && location.pathname !== path);
+  if (wrongPage()) return { ok: false, reason: "unexpected page" };
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   const deadline = Date.now() + 10000;
   let dlg = null;
   while (Date.now() < deadline && !(dlg = document.querySelector("[role=dialog]"))) {
     await pause(300);
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
   }
   if (!dlg) return { ok: false, reason: "spend report dialog not shown" };
   const re = new RegExp(radioPattern);
@@ -221,13 +322,16 @@ async function spendDialog(radioPattern, alwaysClick) {
   if (alwaysClick || !wasChecked) {
     radio.click();
     await pause(800);
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
   }
   const m = dlg.innerText.match(/\d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}/);
   return { ok: true, wasChecked, checked: isChecked(radio), range: m ? m[0] : null };
 }
 
 // Claude Code の表示月。clickPrev なら月送り（「<」）を 1 回押し、表示が変わったことを確かめる
-async function codeMonth(clickPrev) {
+async function codeMonth({ origin, path }, clickPrev) {
+  const wrongPage = () => location.origin !== origin || (typeof path === "string" && location.pathname !== path);
+  if (wrongPage()) return { ok: false, reason: "unexpected page" };
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   const labelRe = /^\d{4}年\d{1,2}月$|^[A-Z][a-z]+ \d{4}$/;
   const find = () => [...document.querySelectorAll("button")].find((b) => labelRe.test(b.innerText.trim()));
@@ -235,6 +339,7 @@ async function codeMonth(clickPrev) {
   let label = null;
   while (Date.now() < deadline && !(label = find())) {
     await pause(500);
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
   }
   if (!label) return { ok: false, reason: "month label not found" };
   const before = label.innerText.trim();
@@ -248,6 +353,7 @@ async function codeMonth(clickPrev) {
   let after = before;
   while (Date.now() < deadline) {
     await pause(500);
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
     const now = find();
     after = now ? now.innerText.trim() : null;
     if (after && after !== before) return { ok: true, before, label: after };
@@ -256,7 +362,9 @@ async function codeMonth(clickPrev) {
 }
 
 // Claude Code のページは表の描画に数秒かかる。行の数が 3 秒変わらなくなるまで待つ
-async function waitForCodeData() {
+async function waitForCodeData({ origin, path }) {
+  const wrongPage = () => location.origin !== origin || (typeof path === "string" && location.pathname !== path);
+  if (wrongPage()) return { ok: false, reason: "unexpected page" };
   const deadline = Date.now() + 60000;
   let last = -1;
   let stableSince = 0;
@@ -269,13 +377,17 @@ async function waitForCodeData() {
       stableSince = Date.now();
     }
     await new Promise((r) => setTimeout(r, 500));
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
   }
   return { ok: last > 0, rows: last, note: "row count still changing at 60s" };
 }
 
 // 参加している組織の一覧（読み取りだけ）。timeoutMs で応答の本文まで読み終えなければ打ち切る。
 // status は HTTP のステータス（応答が無ければ null）
-async function fetchOrganizations(timeoutMs) {
+async function fetchOrganizations({ origin, path }, timeoutMs) {
+  const wrongPage = () => location.origin !== origin || (typeof path === "string" && location.pathname !== path);
+  const unexpected = { ok: false, status: null, reason: "unexpected page" };
+  if (wrongPage()) return unexpected;
   // 応答のヘッダが届いた後に本文の読み取りで失敗しても、受け取った status は残す
   let status = null;
   try {
@@ -283,9 +395,11 @@ async function fetchOrganizations(timeoutMs) {
       credentials: "include",
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (wrongPage()) return unexpected;
     status = res.status;
     if (!res.ok) return { ok: false, status, reason: `HTTP ${status}` };
     const data = await res.json();
+    if (wrongPage()) return unexpected;
     if (!Array.isArray(data)) return { ok: false, status, reason: "unexpected response" };
     const pick = (o, key) => (o && o[key] !== undefined ? o[key] : null);
     return {
@@ -299,8 +413,171 @@ async function fetchOrganizations(timeoutMs) {
       })),
     };
   } catch (e) {
+    if (wrongPage()) return unexpected;
     return { ok: false, status, reason: String(e && e.message ? e.message : e) };
   }
+}
+
+// 請求書の表と区画が落ち着いてから、日付とリンクを行ごとの組として読む
+async function readInvoiceTable({ origin, path }, timeoutMs) {
+  const wrongPage = () => location.origin !== origin || (typeof path === "string" && location.pathname !== path);
+  if (wrongPage()) return { ok: false, reason: "unexpected page" };
+  const text = (e) => (typeof e.innerText === "string" ? e.innerText : "").replace(/\s+/g, " ").trim();
+  const links = (row) => [...row.querySelectorAll("a")].map((a) => a.href)
+    .filter((href) => typeof href === "string" && href.startsWith("https://invoice.stripe.com/i/"));
+  const isMore = (e) => ["さらに読み込む", "Load more"].includes(text(e));
+  const months = [
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+  ];
+  const dateText = (s) => {
+    let year, month, day;
+    const japanese = s.match(/^([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日$/);
+    if (japanese) {
+      [, year, month, day] = japanese;
+    } else {
+      const english = s.toLowerCase().match(/^([a-z]+) ([0-9]{1,2}), ([0-9]{4})$/);
+      if (!english) return null;
+      [, month, day, year] = english;
+      month = months.findIndex((name) => month === name || month === name.slice(0, 3)) + 1;
+    }
+    const iso = `${year}-${String(month).padStart(2, "0")}-${day.padStart(2, "0")}`;
+    const date = new Date(`${iso}T00:00:00Z`);
+    return year !== "0000" && !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
+  };
+  const readRows = (rows, more) => {
+    const result = [];
+    for (const row of rows) {
+      const date = [...row.querySelectorAll("td, th")]
+        .filter((cell) => cell.parentElement === row)
+        .map((cell) => dateText(text(cell))).find(Boolean);
+      if (!date) return { ok: false, reason: "row date not readable" };
+      result.push({ date, links: links(row) });
+    }
+    return { ok: true, rows: result, more };
+  };
+  const deadline = Date.now() + timeoutMs;
+  let counts = null;
+  let stableSince = 0;
+  let noButtonSince = null;
+  for (;;) {
+    const tables = [...document.querySelectorAll("table")]
+      .map((table) => ({ table, rows: [...table.querySelectorAll("tbody tr")] }))
+      .filter(({ rows }) => rows.some((row) => links(row).length > 0));
+    const now = Date.now();
+    if (now >= deadline) {
+      const reason = tables.length === 0 ? "invoice table not found"
+        : tables.length > 1 ? "multiple invoice tables" : "invoice table did not settle";
+      return { ok: false, reason };
+    }
+    const current = tables.map(({ rows }) => rows.length).join(",");
+    if (current !== counts) {
+      counts = current;
+      stableSince = now;
+      noButtonSince = null;
+    } else if (tables.length && now - stableSince >= 3000) {
+      if (tables.length > 1) return { ok: false, reason: "multiple invoice tables" };
+      const { table, rows } = tables[0];
+      let section = null;
+      for (let e = table.parentElement; e; e = e.parentElement) {
+        if (e.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading]").length === 1) section = e;
+        if (e === document.body) break;
+      }
+      if (!section) return { ok: false, reason: "invoice section not found" };
+      if ([...section.querySelectorAll("button, [role~=button]")].some((e) => !isMore(e))) {
+        return { ok: false, reason: "unexpected button in invoice section" };
+      }
+      if ([...section.querySelectorAll("button, [role~=button], a")].some(isMore)) return readRows(rows, true);
+      // 表が安定してから、続きのボタンが遅れて現れるのを待つ
+      noButtonSince ??= now;
+      if (now - noButtonSince >= 3000) return readRows(rows, false);
+    }
+    await new Promise((r) => setTimeout(r, 500));
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
+  }
+}
+
+// 区画とボタンを読み直し、安全に押せるときだけ表の続きを読み込む
+async function loadMoreInvoices({ origin, path }, timeoutMs) {
+  const wrongPage = () => location.origin !== origin || (typeof path === "string" && location.pathname !== path);
+  if (wrongPage()) return { ok: false, reason: "unexpected page" };
+  const invoiceTables = () => [...document.querySelectorAll("table")]
+    .map((table) => ({ table, rows: [...table.querySelectorAll("tbody tr")] }))
+    .filter(({ rows }) => rows.some((row) => [...row.querySelectorAll("a")]
+      .some((a) => typeof a.href === "string" && a.href.startsWith("https://invoice.stripe.com/i/"))));
+  const tables = invoiceTables();
+  if (!tables.length) return { ok: false, reason: "invoice table not found" };
+  if (tables.length > 1) return { ok: false, reason: "multiple invoice tables" };
+  const { table, rows } = tables[0];
+  let section = null;
+  for (let e = table.parentElement; e; e = e.parentElement) {
+    if (e.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading]").length === 1) section = e;
+    if (e === document.body) break;
+  }
+  if (!section) return { ok: false, reason: "invoice section not found" };
+  const text = (e) => (typeof e.innerText === "string" ? e.innerText : "").replace(/\s+/g, " ").trim();
+  const isMore = (e) => ["さらに読み込む", "Load more"].includes(text(e));
+  if ([...section.querySelectorAll("button, [role~=button]")].some((e) => !isMore(e))) {
+    return { ok: false, reason: "unexpected button in invoice section" };
+  }
+  const buttons = [...section.querySelectorAll("button, [role~=button], a")].filter(isMore);
+  const [button] = buttons;
+  const unavailable = { ok: false, reason: "load more button not clickable" };
+  if (buttons.length !== 1 || button.tagName !== "BUTTON" || button.form !== null ||
+      button.matches(":disabled") || button.getAttribute("aria-disabled") === "true" ||
+      getComputedStyle(button).visibility !== "visible") return unavailable;
+  const { width, height } = button.getBoundingClientRect();
+  if (!(width > 0 && height > 0)) return unavailable;
+  const count = rows.length;
+  button.click();
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 500));
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
+    const next = invoiceTables();
+    if (next.length === 1 && next[0].rows.length > count) return { ok: true };
+  }
+  return { ok: false, reason: "load more did not add rows" };
+}
+
+async function waitForReceiptButton(url, timeoutMs) {
+  const wrongPage = () => location.href !== url || location.href.includes("#");
+  if (wrongPage()) return { ok: false, reason: "unexpected page" };
+  const text = (e) => (typeof e.innerText === "string" ? e.innerText : "").replace(/\s+/g, " ").trim();
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const found = [...document.querySelectorAll("button, [role~=button], a")].some(
+      (e) => ["領収書をダウンロード", "Download receipt"].includes(text(e)),
+    );
+    if (found || Date.now() >= deadline) {
+      if (document.querySelectorAll("form, input, select, textarea").length) {
+        return { ok: false, reason: "invoice page has a form" };
+      }
+      return found ? { ok: true } : { ok: false, reason: "receipt button not found" };
+    }
+    await new Promise((r) => setTimeout(r, 500));
+    if (wrongPage()) return { ok: false, reason: "unexpected page" };
+  }
+}
+
+function clickReceiptButton(url) {
+  if (location.href !== url || location.href.includes("#")) return { ok: false, reason: "unexpected page" };
+  if (document.querySelectorAll("form, input, select, textarea").length) {
+    return { ok: false, reason: "invoice page has a form" };
+  }
+  const text = (e) => (typeof e.innerText === "string" ? e.innerText : "").replace(/\s+/g, " ").trim();
+  const buttons = [...document.querySelectorAll("button, [role~=button], a")].filter(
+    (e) => ["領収書をダウンロード", "Download receipt"].includes(text(e)),
+  );
+  const [button] = buttons;
+  const unavailable = { ok: false, reason: "receipt button not clickable" };
+  if (buttons.length !== 1 || button.tagName !== "BUTTON" || button.form !== null ||
+      button.matches(":disabled") || button.getAttribute("aria-disabled") === "true" ||
+      getComputedStyle(button).visibility !== "visible") return unavailable;
+  const { width, height } = button.getBoundingClientRect();
+  if (!(width > 0 && height > 0)) return unavailable;
+  button.click();
+  return { ok: true };
 }
 
 // ---- 実行ページ側のヘルパ ----
@@ -350,6 +627,18 @@ chrome.webRequest.onBeforeRequest.addListener(
   },
   { urls: ["https://claude.ai/api/organizations/*"] },
 );
+// 請求の通信は、組織の切替の確認に使う履歴とは別に記録する
+const seenBillingOrgs = new Map();
+chrome.webRequest.onBeforeRequest.addListener(
+  (d) => {
+    const m = d.url.match(/\/api\/stripe\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//);
+    if (m) {
+      if (!seenBillingOrgs.has(d.tabId)) seenBillingOrgs.set(d.tabId, new Set());
+      seenBillingOrgs.get(d.tabId).add(m[1]);
+    }
+  },
+  { urls: ["https://claude.ai/api/stripe/*"] },
+);
 
 // 直近 3 件（3 件に満たなければ観測した全件）の API 呼び出しが対象の組織に揃うまで待つ
 async function confirmActiveOrg(tabId, uuid) {
@@ -365,6 +654,7 @@ async function confirmActiveOrg(tabId, uuid) {
 
 async function navigate(tabId, url) {
   seenOrgs.delete(tabId);
+  seenBillingOrgs.delete(tabId);
   const loaded = new Promise((resolve) => {
     const timer = setTimeout(() => { chrome.tabs.onUpdated.removeListener(listener); resolve(); }, WAIT.pageLoad);
     const listener = (id, info) => {
@@ -395,7 +685,7 @@ async function ensureApp(tabId, url) {
   const before = statusEl.textContent;
   let notified = false;
   while (Date.now() < deadline) {
-    const st = await tryExec(tabId, pageState);
+    const st = await tryExec(tabId, pageState, [APP_PAGE]);
     if (st && st.state === "app") {
       if (notified) {
         log("human action done");
@@ -404,18 +694,20 @@ async function ensureApp(tabId, url) {
       return st;
     }
     if (!notified && st) {
-      log(`human action needed: ${st.state} (${st.title})`);
+      log(receiptsRun || st.state === "other"
+        ? `human action needed: ${st.state}`
+        : `human action needed: ${st.state} (${st.title})`);
       setStatus("要操作: ブラウザで操作してください（ログイン・セキュリティ検証）", true);
       notified = true;
     }
     await sleep(3000);
     if (st && st.state === "login") {
       // ログインが済んだら目的のページへ戻す
-      const now = await tryExec(tabId, pageState);
+      const now = await tryExec(tabId, pageState, [APP_PAGE]);
       if (now && now.state === "app" && !now.path.startsWith(new URL(url).pathname)) await navigate(tabId, url);
     }
   }
-  throw new Error("sign-in or security verification not completed within 10 minutes");
+  throw new OperationFailure("sign-in or security verification not completed within 10 minutes");
 }
 
 async function openPage(tabId, url) {
@@ -448,7 +740,9 @@ function trackDownload(timeoutMs, knownId = null) {
       const [item] = await chrome.downloads.search({ id });
       if (done || !item || item.id !== id) return;
       if (item.state === "complete") finish(resolveFn, item);
-      else if (item.state === "interrupted") finish(rejectFn, new Error(`download interrupted: ${item.error || ""}`));
+      else if (item.state === "interrupted") {
+        finish(rejectFn, downloadError(`download interrupted: ${item.error || ""}`, "download interrupted"));
+      }
     } catch (error) {
       finish(rejectFn, error);
     }
@@ -464,7 +758,7 @@ function trackDownload(timeoutMs, knownId = null) {
   };
   const timer = setTimeout(() => {
     const what = id === null ? "download did not start" : `download did not finish within ${timeoutMs / 1000}s`;
-    finish(rejectFn, new Error(what));
+    finish(rejectFn, downloadError(what, id === null ? "download did not start" : "download did not finish"));
   }, timeoutMs);
   chrome.downloads.onCreated.addListener(onCreated);
   chrome.downloads.onChanged.addListener(onChanged);
@@ -475,6 +769,10 @@ function trackDownload(timeoutMs, knownId = null) {
     created: () => id !== null,
     dispose: () => finish(rejectFn, new Error("stopped")),
   };
+}
+
+function downloadError(message, downloadReason) {
+  return Object.assign(new Error(message), { downloadReason });
 }
 
 async function waitUntil(predicate, timeoutMs) {
@@ -575,7 +873,10 @@ function prefixFor(org, kind) {
 async function ensureOrg(tabId, org, where) {
   const active = await confirmActiveOrg(tabId, org.uuid);
   log(`[${org.dir}] ${where} organizations seen: ${active.seen.map((u) => u.slice(0, 8)).join(",") || "none"}`);
-  if (!active.ok) throw new Error("organization switch not confirmed");
+  if (!active.ok) {
+    if (receiptsRun) throw new OperationFailure("organization switch not confirmed");
+    throw new Error("organization switch not confirmed");
+  }
 }
 
 async function switchOrg(tabId, org) {
@@ -588,7 +889,7 @@ async function switchOrg(tabId, org) {
 async function exportMembers(tabId, org) {
   return exportWith(prefixFor(org, "members"), async () => {
     await pauseBeforeClick();
-    expectOk(await exec(tabId, clickButton, [LABEL.membersExport, null, WAIT.button]), "export button");
+    expectOk(await exec(tabId, clickButton, [EXPECTED_PAGE.members, LABEL.membersExport, null, WAIT.button]), "export button");
   });
 }
 
@@ -597,8 +898,9 @@ async function exportMembers(tabId, org) {
 async function exportSpend(tabId, org) {
   await openPage(tabId, PAGES.spend);
   await ensureOrg(tabId, org, "spend");
-  const present = await exec(tabId, waitForButton, [LABEL.spendExport, WAIT.button]);
+  const present = await exec(tabId, waitForButton, [EXPECTED_PAGE.spend, LABEL.spendExport, WAIT.button]);
   if (!present || !present.ok) {
+    if (present && present.reason === "unexpected page") throw new Error("unexpected page");
     log(`[${org.dir}] spend export button not found; buttons seen: ${JSON.stringify(present ? present.seen : null)}`);
     throw new Error("spend report unavailable");
   }
@@ -606,10 +908,10 @@ async function exportSpend(tabId, org) {
   let range = null;
   const saved = await exportWith(prefixFor(org, "spend"), async () => {
     await pauseBeforeClick();
-    expectOk(await exec(tabId, clickButton, [LABEL.spendExport, null, WAIT.button]), "export button");
+    expectOk(await exec(tabId, clickButton, [EXPECTED_PAGE.spend, LABEL.spendExport, null, WAIT.button]), "export button");
     await pauseBeforeClick();
     const dialog = expectOk(
-      await exec(tabId, spendDialog, [previous ? LABEL.lastMonth : LABEL.monthToDate, previous]),
+      await exec(tabId, spendDialog, [EXPECTED_PAGE.spend, previous ? LABEL.lastMonth : LABEL.monthToDate, previous]),
       "period option",
     );
     log(`[${org.dir}] spend dialog ${JSON.stringify(dialog)}`);
@@ -617,7 +919,7 @@ async function exportSpend(tabId, org) {
     if (!range) throw new Error("date range not shown in the dialog");
     if (!/^\d{4}-\d{2}-01 to /.test(range)) throw new Error(`date range does not start on the 1st: ${range}`);
     await pauseBeforeClick();
-    expectOk(await exec(tabId, clickButton, [LABEL.download, "dialog", WAIT.button]), "download button");
+    expectOk(await exec(tabId, clickButton, [EXPECTED_PAGE.spend, LABEL.download, "dialog", WAIT.button]), "download button");
   });
   return { ...saved, range };
 }
@@ -629,16 +931,174 @@ async function exportCode(tabId, org) {
   const previous = runMode === "previous";
   // 前月は月送りのボタンを押す
   if (previous) await pauseBeforeClick();
-  const month = expectOk(await exec(tabId, codeMonth, [previous]), "month control");
-  const ready = await exec(tabId, waitForCodeData);
+  const month = expectOk(await exec(tabId, codeMonth, [EXPECTED_PAGE.code, previous]), "month control");
+  const ready = await exec(tabId, waitForCodeData, [EXPECTED_PAGE.code]);
   log(`[${org.dir}] code month ${JSON.stringify(month)} data ${JSON.stringify(ready)}`);
   return exportWith(prefixFor(org, "code"), async () => {
     await pauseBeforeClick();
-    expectOk(await exec(tabId, clickButton, [LABEL.codeExport, null, WAIT.button]), "export button");
+    expectOk(await exec(tabId, clickButton, [EXPECTED_PAGE.code, LABEL.codeExport, null, WAIT.button]), "export button");
   }, { retries: CODE_RETRIES, retryAfterMs: WAIT.codeRetry });
 }
 
 const EXPORTERS = { members: exportMembers, spend: exportSpend, code: exportCode };
+
+// ---- 領収書の取得 ----
+
+function receiptFailure(fields, reason) {
+  return { ...fields, ok: false, reason: RECEIPT_REASONS.has(reason) ? reason : "internal error" };
+}
+
+function confirmBillingOrg(tabId, uuid) {
+  const observed = [...(seenOrgs.get(tabId) || []), ...(seenBillingOrgs.get(tabId) || [])];
+  if (observed.some((seen) => seen !== uuid)) throw new OperationFailure("other organization seen");
+}
+
+async function collectInvoiceRows(tabId, org, from) {
+  await switchOrg(tabId, org);
+  await openPage(tabId, PAGES.billing);
+  await ensureOrg(tabId, org, "billing");
+  confirmBillingOrg(tabId, org.uuid);
+  for (let loads = 0; ; loads++) {
+    const table = await tryExec(tabId, readInvoiceTable, [EXPECTED_PAGE.billing, WAIT.receiptTable]);
+    confirmBillingOrg(tabId, org.uuid);
+    if (!table) throw new OperationFailure("page not readable");
+    if (!table.ok) throw new OperationFailure(table.reason);
+    // 開始日と同じ日の行が次の読み込みにも並ぶことがある
+    if (!table.more || table.rows.some(({ date }) => date < from)) return table.rows;
+    if (loads === RECEIPT_MORE_LIMIT) throw new OperationFailure("load more limit reached");
+    await pauseBeforeClick();
+    confirmBillingOrg(tabId, org.uuid);
+    const more = await tryExec(tabId, loadMoreInvoices, [EXPECTED_PAGE.billing, WAIT.receiptMore]);
+    confirmBillingOrg(tabId, org.uuid);
+    if (!more) throw new OperationFailure("page not readable");
+    if (!more.ok) throw new OperationFailure(more.reason);
+  }
+}
+
+// 請求書の URL は記録しない。完了の通知に加えて、作業タブが目的のページにいることを確かめる
+async function openInvoicePage(tabId, url) {
+  let listener;
+  let timer;
+  try {
+    const loaded = new Promise((resolve) => {
+      listener = (id, info) => {
+        if (id === tabId && info.status === "complete") resolve();
+      };
+      chrome.tabs.onUpdated.addListener(listener);
+    });
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(false), WAIT.pageLoad); });
+    const opening = Promise.all([loaded, chrome.tabs.update(tabId, { url })]).then(() => true);
+    if (!(await Promise.race([opening, timeout]))) return false;
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.url !== url || tab.url.includes("#") || tab.status !== "complete") return false;
+  } catch (e) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    chrome.tabs.onUpdated.removeListener(listener);
+  }
+  const wait = pauseMs(PAUSE.settle);
+  log(`  invoice page opened; waiting ${(wait / 1000).toFixed(1)}s`);
+  await sleep(wait);
+  return true;
+}
+
+async function downloadReceipt(tabId, url, prefix) {
+  const present = await tryExec(tabId, waitForReceiptButton, [url, WAIT.receiptButton]);
+  if (!present) throw new OperationFailure("page not readable");
+  if (!present.ok) throw new OperationFailure(present.reason);
+  await pauseBeforeClick();
+  let tracker;
+  let clickCalled = false;
+  try {
+    try {
+      await chrome.storage.session.set({ routing: { prefix } });
+      tracker = trackDownload(WAIT.download);
+      clickCalled = true;
+      const clicked = await exec(tabId, clickReceiptButton, [url]);
+      if (clicked?.ok === false) throw new OperationFailure(clicked.reason);
+      if (clicked?.ok !== true) throw new OperationFailure("click outcome unknown");
+      try {
+        return await tracker.promise;
+      } catch (e) {
+        throw new OperationFailure(e?.downloadReason || "download not confirmed");
+      }
+    } finally {
+      try {
+        if (tracker) tracker.dispose();
+      } finally {
+        await chrome.storage.session.remove("routing");
+      }
+    }
+  } catch (e) {
+    if (clickCalled && !(e instanceof OperationFailure)) throw new OperationFailure("click outcome unknown");
+    throw e;
+  }
+}
+
+async function collectReceipt(tabId, uuid, row, prefix, received, receipts) {
+  const { date, links } = row;
+  if (!links.length) return receiptFailure({ date }, "invoice link not found");
+  if (links.length !== 1) return receiptFailure({ date }, "multiple invoice links");
+  const [url] = links;
+  let opened;
+  try {
+    opened = await openInvoicePage(tabId, url);
+  } catch (e) {
+    return receiptFailure({ date }, "internal error");
+  } finally {
+    // 請求のページを離れる直前までに届いた通信も見る。確認に失敗したらスペースごと飛ばす
+    confirmBillingOrg(tabId, uuid);
+  }
+  if (!opened) return receiptFailure({ date }, "invoice page not opened");
+  let item;
+  try {
+    item = await downloadReceipt(tabId, url, prefix);
+  } catch (e) {
+    return receiptFailure({ date }, e instanceof OperationFailure ? e.message : null);
+  }
+  try {
+    const filename = basename(item.filename);
+    if (!String(item.filename || "").replace(/\\/g, "/").endsWith(`/${prefix}/${filename}`)) {
+      return receiptFailure({ date }, "download saved to an unexpected place");
+    }
+    // 同名で上書きされたファイルは区別できない。失敗した行も受け取った名前で照合する
+    const name = filename.toLowerCase();
+    const indices = received.get(name) || [];
+    indices.push(receipts.length);
+    received.set(name, indices);
+    if (indices.length > 1) {
+      for (const index of indices.slice(0, -1)) {
+        receipts[index] = receiptFailure({ date: receipts[index].date }, "duplicate file name");
+      }
+      return receiptFailure({ date }, "duplicate file name");
+    }
+    if (!/^[A-Za-z0-9._-]+\.pdf$/.test(filename)) return receiptFailure({ date }, "unexpected file name");
+    const size = item.fileSize;
+    if (!Number.isInteger(size) || size < 0) return receiptFailure({ date }, "download size unknown");
+    return { date, ok: true, filename, size };
+  } catch (e) {
+    return receiptFailure({ date }, "click outcome unknown");
+  }
+}
+
+async function collectSpaceReceipts(tabId, org, from, to) {
+  const { dir } = org;
+  const rows = await collectInvoiceRows(tabId, org, from);
+  const matched = rows.filter(({ date }) => date >= from && date <= to);
+  confirmBillingOrg(tabId, org.uuid);
+  const prefix = `${runId}/${dir}/${RECEIPTS_DIR}`;
+  const receipts = [];
+  const received = new Map();
+  let aborted = false;
+  for (const row of matched) {
+    const result = aborted ? receiptFailure({ date: row.date }, "not processed")
+      : await collectReceipt(tabId, org.uuid, row, prefix, received, receipts);
+    receipts.push(result);
+    if (RECEIPT_ABORT_REASONS.has(result.reason)) aborted = true;
+  }
+  return { dir, ok: true, rows: rows.length, matched: matched.length, receipts };
+}
 
 // ---- ログインセッション ----
 
@@ -668,14 +1128,14 @@ async function sessionRecord(page, api) {
 
 // ページの状態（app・login・challenge）を 1 秒ごとに見て、app か login に定まったら返す。
 // 外部セキュリティ検証は人の操作なしに自動で解けることがあるので、上限まで見直す。上限まで
-// 検証のままなら "challenge"、一度も読めなければ "unknown"。人の操作は待たない
+// 検証のままなら "challenge"、別のページか読めなければ "unknown"。人の操作は待たない
 async function settledPageState(tabId) {
   const deadline = Date.now() + WAIT.loginState;
   let last = null;
   for (;;) {
-    const st = await tryExec(tabId, pageState);
+    const st = await tryExec(tabId, pageState, [APP_PAGE]);
     if (st && st.state !== last) {
-      log(`page: ${st.state} (${st.title})`);
+      log(st.state === "other" ? "page: other" : `page: ${st.state} (${st.title})`);
       last = st.state;
     }
     if (last === "app" || last === "login") return last;
@@ -695,6 +1155,52 @@ function apiOutcome(res) {
 }
 
 // ---- 本体 ----
+
+async function runReceipts(spec, tabId) {
+  const { from, to } = spec;
+  const orgs = [];
+  const record = { run_id: runId, action: RECEIPTS_ACTION, from, to, orgs, log: logLines };
+  let aborted = false;
+  for (const org of spec.orgs) {
+    if (aborted) {
+      const result = receiptFailure({ dir: org.dir }, "not processed");
+      orgs.push(result);
+      log(`[${org.dir}] failed ${result.reason}`);
+      continue;
+    }
+    setStatus(`${runId}: ${org.dir}（${orgs.length + 1}/${spec.orgs.length}）`);
+    let result;
+    try {
+      result = await collectSpaceReceipts(tabId, org, from, to);
+    } catch (e) {
+      result = receiptFailure({ dir: org.dir }, e instanceof OperationFailure ? e.message : null);
+    }
+    orgs.push(result);
+    if (result.ok) {
+      log(`[${org.dir}] rows ${result.rows}, matched ${result.matched}`);
+      for (const r of result.receipts) {
+        log(r.ok ? `[${org.dir}] ${r.date}: ok ${r.filename} (${r.size})`
+          : `[${org.dir}] ${r.date}: failed ${r.reason}`);
+        if (RECEIPT_ABORT_REASONS.has(r.reason)) aborted = true;
+      }
+    } else {
+      log(`[${org.dir}] failed ${result.reason}`);
+    }
+    try {
+      await saveJson("progress.json", { ...record, status: "running", updated_at: new Date().toISOString() });
+    } catch (e) {
+      log("progress.json not saved");
+    }
+  }
+  setStatus(`${runId}: 結果を書き出しています`);
+  try {
+    await saveJson("session.json", await sessionRecord(null, null));
+  } catch (e) {
+    log("session.json not saved");
+  }
+  await saveJson("manifest.json", { ...record, finished_at: new Date().toISOString() });
+  setStatus(`${runId}: 完了（${orgs.length} スペース）`);
+}
 
 async function runExport(spec, tabId) {
   const total = spec.orgs.reduce((n, org) => n + org.kinds.length, 0);
@@ -753,7 +1259,7 @@ async function runListOrgs(tabId) {
   let data;
   try {
     await openPage(tabId, `${ORIGIN}/`);
-    const res = await exec(tabId, fetchOrganizations, [WAIT.api]);
+    const res = await exec(tabId, fetchOrganizations, [APP_PAGE, WAIT.api]);
     if (res && res.ok) {
       data = res.orgs;
       log(`organizations: ${data.length}`);
@@ -779,7 +1285,7 @@ async function runCheckLogin(tabId) {
     await navigate(tabId, `${ORIGIN}/`);
     page = await settledPageState(tabId);
     if (page === "app") {
-      api = apiOutcome(await exec(tabId, fetchOrganizations, [WAIT.api]));
+      api = apiOutcome(await exec(tabId, fetchOrganizations, [APP_PAGE, WAIT.api]));
       log(api.ok ? `api: HTTP ${api.status}, organizations ${api.organizations}`
                  : `api: failed ${api.reason}`);
     }
@@ -842,6 +1348,7 @@ async function main() {
     log(`spec not readable: ${errorText(e)}`);
     return;
   }
+  receiptsRun = spec?.action === RECEIPTS_ACTION;
   const problem = specProblem(spec);
   if (problem) {
     setStatus(`実行内容が不正です（${problem}）`, true);
@@ -870,13 +1377,14 @@ async function main() {
   if (spec.action === "list-orgs") await runListOrgs(tab.id);
   else if (spec.action === "check-login") await runCheckLogin(tab.id);
   else if (isLogin) await runLogin(tab.id);
+  else if (receiptsRun) await runReceipts(spec, tab.id);
   else await runExport(spec, tab.id);
   // manifest.json・orgs.json・session.json を保存し終えてから外す（再ログインは登録していない）
   if (!isLogin) await releaseActiveRun(runId);
 }
 
 main().catch(async (e) => {
-  log("FATAL " + (e && e.stack ? e.stack : e));
+  log(receiptsRun ? "FATAL internal error" : "FATAL " + (e && e.stack ? e.stack : e));
   setStatus("失敗（ログを確認してください）", true);
   if (runId) await releaseActiveRun(runId).catch(() => {});
 });

@@ -21,7 +21,7 @@
 - 対象: [manifest.json](../src/seat_analyzer/browser_extension/manifest.json) の `run.html` 公開設定、[background.js](../src/seat_analyzer/browser_extension/background.js) の `startRun`、[run.js](../src/seat_analyzer/browser_extension/run.js) の `runLogin`・`main`、[trigger.js](../src/seat_analyzer/browser_extension/trigger.js)
 - 採用理由: 実行内容は claude.ai のトリガー URL（`trigger.js` を経由）と、どのサイトからも開ける実行ページの URL のどちらでも届き、拡張機能はコマンドが開いた URL かどうかを確かめられない。再ログインは届いた時点でログインセッションの Cookie を消していたため、拡張機能を読み込んだプロファイルで細工された URL を開くと、そのプロファイルのログインセッションが切れうる構造だった。影響はログアウトにとどまり、データの送信や設定の変更は無い。
 - 最小範囲: 再ログイン（`action: "login"`）は、run_id を開始済みとして記録してから実行ページに「ログインし直す」のボタンを出し、押されたときだけセッションの Cookie を消してログイン画面を開く。CLI の案内と docs をボタンの操作に合わせる。
-- 見送ったもの: 取得・組織一覧・ログインの確認を、コマンドから認証つきで渡した指示だけに限ること。これらは、取得の組織の切替で `lastActiveOrg` の Cookie を書き換えるほかは、claude.ai の読み取りと staging への保存だけで、コマンドは自分で始めた実行の結果だけを取り込む。認証つきの経路には native messaging か localhost の受け口が要り、通信先を claude.ai に限る設計と両立せず、人の確認を挟むと無人の定期取得が止まる。実行ページの公開設定（web_accessible_resources）の削除も見送った。claude.ai を経由する起動が残るので単独では防げず、起動の経路を変えると定期取得が止まるおそれがある。
+- 見送ったもの: 取得・組織一覧・ログインの確認を、コマンドから認証つきで渡した指示だけに限ること。これらは、取得の組織の切替で `lastActiveOrg` の Cookie を書き換えるほかは、claude.ai の読み取りと staging への保存だけで、コマンドは自分で始めた実行の結果だけを取り込む。認証つきの経路には native messaging か localhost の受け口が要り、拡張機能がやりとりする相手を claude.ai と領収書のページ（`invoice.stripe.com`）に限る設計と両立せず、人の確認を挟むと無人の定期取得が止まる。実行ページの公開設定（web_accessible_resources）の削除も見送った。claude.ai を経由する起動が残るので単独では防げず、起動の経路を変えると定期取得が止まるおそれがある。
 - 受入条件: ボタンを押す前は Cookie を消さず、作業タブも作らない。押した後は名前が `sessionKey` で始まる Cookie だけを消してログイン画面を開く。埋め込まれた状態と、開始済みの run_id の再読み込みではボタンを出さない。CLI の案内と docs がボタンの操作を案内する。実機の `--login` での確認の結果は[実装ステータス](./roadmap/implementation-status.md)に残す。
 
 ## 3. P3候補: 混入チェックの収集結果再利用の要否

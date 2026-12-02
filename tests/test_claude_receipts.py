@@ -148,7 +148,7 @@ def test_run_id_and_spec_include_dates_and_targets_in_order():
     assert all(list(org) == ["uuid", "dir"] for org in spec["orgs"])
     assert spec == {
         "run_id": RUN_ID,
-        "action": "receipts",
+        "action": receipts.ACTION,
         "from": "2026-11-01",
         "to": "2026-11-30",
         "orgs": [
@@ -156,6 +156,13 @@ def test_run_id_and_spec_include_dates_and_targets_in_order():
             {"uuid": "00000000-0000-4000-8000-000000000002", "dir": "example2/main"},
         ],
     }
+
+
+def test_extension_reasons_have_display_text():
+    """拡張機能の理由に対応する文を持ち、打ち切りの理由も表示できる。"""
+    assert receipts.ACTION == "receipts"
+    assert all(text and not text.endswith("。") for text in receipts.EXTENSION_REASONS.values())
+    assert receipts.ABORT_REASONS <= receipts.EXTENSION_REASONS.keys()
 
 
 def _receipt(filename=FILENAME, *, date=BILL_DATE, size=PDF_SIZE):

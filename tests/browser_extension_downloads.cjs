@@ -11,7 +11,7 @@ const functionSource = (name) => {
   assert.equal(matches.length, 1, name);
   return matches[0][0];
 };
-const source = [functionSource("trackDownload"), functionSource("saveJson")].join("\n");
+const source = ["trackDownload", "downloadError", "saveJson"].map(functionSource).join("\n");
 const flush = () => new Promise(setImmediate);
 const passed = [];
 

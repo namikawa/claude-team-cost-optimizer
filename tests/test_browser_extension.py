@@ -1,9 +1,9 @@
-"""同梱の拡張機能（browser_extension/）の静的検査とダウンロード処理の回帰検査。
+"""同梱の拡張機能（browser_extension/）の静的検査と合成画面での動作検査。
 
 ブラウザは起動しない。見るのは、JavaScript の構文（node があれば `node --check`）、
 manifest.json の権限と参照するファイル、key（公開鍵）から導いた拡張機能の ID、拡張機能と
 コマンドの取り決め（トリガー URL・staging のファイル名・種別のディレクトリ）が両側で
-揃っていること、拡張機能の通信先が claude.ai だけであること。
+揃っていること、拡張機能の通信先が claude.ai と領収書のページに限られること。
 """
 
 import base64
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from seat_analyzer import claude_export
+from seat_analyzer import claude_export, claude_receipts
 
 EXT = claude_export.extension_dir()
 MANIFEST = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
@@ -61,7 +61,7 @@ def test_manifest():
     assert MANIFEST["key"]
     assert set(MANIFEST["permissions"]) == {
         "cookies", "downloads", "tabs", "storage", "scripting", "webRequest"}
-    assert MANIFEST["host_permissions"] == ["https://claude.ai/*"]
+    assert MANIFEST["host_permissions"] == ["https://claude.ai/*", "https://invoice.stripe.com/*"]
     assert MANIFEST["background"] == {"service_worker": "background.js"}
     assert MANIFEST["content_scripts"] == [{
         "matches": ["https://claude.ai/*"], "js": ["trigger.js"], "run_at": "document_start"}]
@@ -87,11 +87,13 @@ def test_manifest_key_gives_the_fixed_extension_id():
     assert extension_id == claude_export.EXTENSION_ID
 
 
-def test_extension_talks_only_to_claude_ai():
-    """コードに現れる URL はすべて claude.ai（外部への通信を持たない）。"""
+def test_extension_talks_only_to_claude_ai_and_invoice_pages():
+    """コードに現れる URL を claude.ai と領収書のページに限る。"""
+    invoice_urls = {"https://invoice.stripe.com/i/", "https://invoice.stripe.com/*"}
     for path in EXT.iterdir():
         for url in re.findall(r"https?://[^\s\"'`)]+", path.read_text(encoding="utf-8")):
-            assert url.startswith("https://claude.ai"), f"{path.name}: {url}"
+            claude_url = url == "https://claude.ai" or url.startswith("https://claude.ai/")
+            assert claude_url or url in invoice_urls, f"{path.name}: {url}"
 
 
 def test_trigger_marker_matches_the_cli():
@@ -119,10 +121,83 @@ def test_staging_names_match_the_cli():
                claude_export.ACTION_LOGIN)
     quoted = ", ".join(f'"{action}"' for action in actions)
     assert f"const ACTIONS = [{quoted}];" in run_js
+    assert claude_receipts.ACTION not in actions
+    assert f'const RECEIPTS_ACTION = "{claude_receipts.ACTION}";' in run_js
+    assert f'const RECEIPTS_DIR = "{claude_receipts.RECEIPTS_DIR}";' in run_js
     for action in actions:
         assert f'spec.action === "{action}"' in run_js
     assert f'const SESSION_COOKIE = "{claude_export.SESSION_COOKIE_NAME}";' in run_js
     assert f'const LOGIN_URL = "{claude_export.LOGIN_URL}";' in run_js
+
+
+def test_receipt_reasons_match_python():
+    """拡張機能と Python で領収書の失敗理由と打ち切りの語を揃える。"""
+    run_js = _text("run.js")
+    for name, expected in (
+        ("RECEIPT_REASONS", claude_receipts.EXTENSION_REASONS.keys()),
+        ("RECEIPT_ABORT_REASONS", claude_receipts.ABORT_REASONS),
+    ):
+        declaration = re.search(rf"const {name} = new Set\(\[(.*?)\]\);", run_js, re.DOTALL)
+        assert declaration is not None
+        assert set(re.findall(r'"([^"]+)"', declaration[1])) == set(expected)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node が無い環境では動作モックを検査しない")
+def test_receipts_with_synthetic_billing_and_invoice_pages():
+    """合成の請求画面でページの確認、領収書の取得と打ち切り、記録を検査する。"""
+    proc = subprocess.run(
+        ["node", str(Path(__file__).with_name("browser_extension_receipts.cjs")), str(EXT)],
+        capture_output=True, text=True, check=False, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout)["passed"] == [
+        "page-guard-pageState", "page-guard-fetchOrganizations", "page-guard-waitForButton",
+        "page-guard-clickButton", "page-guard-spendDialog", "page-guard-codeMonth",
+        "page-guard-waitForCodeData", "page-guard-readInvoiceTable",
+        "page-guard-loadMoreInvoices", "page-guard-waitForReceiptButton",
+        "page-guard-clickReceiptButton", "page-change-waitForButton", "page-change-clickButton",
+        "page-change-spendDialog", "page-change-codeMonth", "page-change-waitForCodeData",
+        "page-change-readInvoiceTable", "page-change-loadMoreInvoices",
+        "page-change-waitForReceiptButton", "page-change-fetch-await",
+        "chrome-arguments-drop-nested-nulls", "page-any-path-state", "page-any-path-organizations",
+        "legacy-check-login-app", "legacy-list-orgs", "legacy-export-members", "spec-impossible-date",
+        "spec-nonascii-date", "spec-different-months", "spec-partial-month", "spec-backwards",
+        "spec-empty-orgs", "spec-invalid-uuid", "spec-outside-dir", "spec-duplicate-dir",
+        "spec-casefold-dir", "spec-nfc-dir", "spec-one-day", "spec-full-month", "spec-leap-month",
+        "success-japanese", "success-english", "more-start-date-spans-pages", "more-absent",
+        "more-late-control", "more-restart-stability", "more-outside-control",
+        "more-unexpected-initial", "more-unexpected-after-wait", "more-no-growth", "more-limit",
+        "more-last-load-suffices", "more-control-form-linked", "more-control-duplicate",
+        "more-control-anchor", "more-control-role", "more-control-button-and-anchor",
+        "more-control-button-and-role", "more-control-hidden",
+        "more-control-zero-size", "more-control-fieldset", "more-control-aria-disabled",
+        "table-absent", "table-multiple", "table-unstable", "table-no-section", "table-no-date",
+        "table-impossible-date", "table-script-unavailable", "table-two-dates",
+        "table-invoice-and-due-dates", "table-date-only-direct-cells",
+        "billing-path-before-read", "billing-path-before-load-more",
+        "svg-receipt-after-button", "svg-receipt-before-button", "svg-invoice-row",
+        "svg-empty-role-button", "row-invoice-changes-before-click",
+        "model-download-uses-clicked-page", "row-no-link",
+        "row-two-links", "row-pay-link", "navigation-timeout", "navigation-update-error",
+        "navigation-changed-query", "navigation-fragment", "navigation-other-host",
+        "navigation-still-loading", "navigation-empty-fragment", "row-wait-script-throws",
+        "row-no-button", "row-input-initial", "row-form-initial", "row-form-after-wait",
+        "row-duplicate-after-wait", "row-control-duplicate", "row-control-anchor",
+        "row-control-role", "row-control-button-and-anchor", "row-control-button-and-role",
+        "row-control-hidden", "row-control-zero-size", "row-control-fieldset",
+        "row-control-aria-disabled", "file-spaces-in-name", "file-wrong-extension",
+        "file-unknown-size", "duplicate-casefold", "duplicate-three",
+        "duplicate-later-size-unknown", "duplicate-earlier-size-unknown",
+        "duplicate-invalid-name", "abort-no-start", "abort-no-finish", "abort-interrupted",
+        "abort-search-error", "abort-wrong-place", "abort-click-rejected", "abort-click-missing",
+        "org-members-wrong", "org-billing-unconfirmed", "org-billing-mixed", "org-stripe-initial",
+        "org-stripe-after-load", "org-stripe-before-click", "org-organizations-after-read",
+        "org-one-request-no-stripe", "org-stripe-during-first-invoice",
+        "org-stripe-during-second-invoice", "org-stripe-during-failed-invoice-navigation",
+        "log-unknown-reason", "log-login-recovery",
+        "log-challenge-recovery", "log-json-failure", "log-fatal-tab-create",
+        "log-fatal-manifest-save",
+    ]
 
 
 def test_json_names_are_specified_without_shared_routing():
@@ -187,8 +262,10 @@ global.document = {
   querySelector(selector) { assert.equal(selector, "[role=dialog]"); return dialog; },
 };
 global.setTimeout = (callback) => { callback(); };
+global.location = { origin: "https://claude.ai", pathname: "/analytics/overview" };
+const page = { origin: location.origin, path: location.pathname };
 (async () => {
-  const result = await spendDialog(previous ? LABEL.lastMonth : LABEL.monthToDate, previous);
+  const result = await spendDialog(page, previous ? LABEL.lastMonth : LABEL.monthToDate, previous);
   assert.deepEqual(result, {ok: true, wasChecked, checked: true, range: targetRange});
   assert.deepEqual(radios.map((radio) => radio.clicks),
     [0, 0, previous || !wasChecked ? 1 : 0, 0]);
@@ -224,7 +301,9 @@ global.document = {
   querySelector() { return null; },
 };
 (async () => {
-  const result = await clickButton(LABEL.membersExport, null, 1000);
+  global.location = { origin: "https://claude.ai", pathname: "/admin-settings/members" };
+  const page = { origin: location.origin, path: location.pathname };
+  const result = await clickButton(page, LABEL.membersExport, null, 1000);
   assert.deepEqual(result, {ok: true, text: label});
   assert.deepEqual(buttons.map((button) => button.clicks), [0, 0, 1, 0, 0]);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
@@ -252,7 +331,9 @@ global.document = {
   querySelectorAll(selector) { assert.equal(selector, "button, [role=button]"); return buttons; },
 };
 (async () => {
-  assert.deepEqual(await waitForButton(LABEL.spendExport, 600), expected);
+  global.location = { origin: "https://claude.ai", pathname: "/analytics/overview" };
+  const page = { origin: location.origin, path: location.pathname };
+  assert.deepEqual(await waitForButton(page, LABEL.spendExport, 600), expected);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
     )
@@ -293,6 +374,7 @@ def test_export_spend_waits_and_clicks_with_the_same_label():
         + """
 const WAIT = { button: 60000 };
 const PAGES = { spend: "/analytics/overview" };
+const EXPECTED_PAGE = { spend: { origin: "https://claude.ai", path: PAGES.spend } };
 let runMode = "current";
 const logs = [];
 function log(message) { logs.push(message); }
@@ -312,7 +394,7 @@ const calls = [];
 async function exec(tabId, func, args) {
   calls.push([func.name, args]);
   if (func === waitForButton) return found ? { ok: true } : { ok: false, seen };
-  if (func === clickButton) return { ok: true, text: args[0] };
+  if (func === clickButton) return { ok: true, text: args[1] };
   if (func === spendDialog) return { ok: true, wasChecked: true, checked: true, range };
   throw new Error(`unexpected ${func.name}`);
 }
@@ -327,9 +409,10 @@ async function exportWith(prefix, trigger) {
   assert.deepEqual(await exportSpend(1, { dir: "org-a" }), { filename: "spend.csv", range });
   const waits = calls.filter(([name]) => name === "waitForButton");
   const clicks = calls.filter(([name]) => name === "clickButton");
-  assert.deepEqual(waits.map(([, args]) => args[0]), [LABEL.spendExport]);
-  assert.deepEqual(clicks.map(([, args]) => args.slice(0, 2)),
-    [[LABEL.spendExport, null], [LABEL.download, "dialog"]]);
+  assert.deepEqual(waits.map(([, args]) => args.slice(0, 2)),
+    [[EXPECTED_PAGE.spend, LABEL.spendExport]]);
+  assert.deepEqual(clicks.map(([, args]) => args.slice(0, 3)),
+    [[EXPECTED_PAGE.spend, LABEL.spendExport, null], [EXPECTED_PAGE.spend, LABEL.download, "dialog"]]);
   // 見つからなければ、ページのボタンの表記を記録して、押しに進まずに止める
   found = false;
   calls.length = 0;
@@ -386,7 +469,7 @@ def test_run_page_varies_the_pauses_between_operations():
     export_code = _function(run_js, "exportCode")
     assert 'const previous = runMode === "previous";' in export_code
     assert "if (previous) await pauseBeforeClick();" in export_code
-    assert "await exec(tabId, codeMonth, [previous])" in export_code
+    assert "await exec(tabId, codeMonth, [EXPECTED_PAGE.code, previous])" in export_code
     # タブ内でボタンや選択肢を押す処理（clickButton・spendDialog・codeMonth）を呼ぶ箇所には、
     # すべて直前に待ちがある
     clicks = re.findall(r"await exec\(tabId, (?:clickButton|spendDialog|codeMonth),", run_js)
@@ -397,6 +480,20 @@ def test_run_page_varies_the_pauses_between_operations():
     )
     assert clicks
     assert len(paused) == len(clicks)
+    receipt_clicks = re.findall(
+        r"await (?:tryExec|exec)\(tabId, (loadMoreInvoices|clickReceiptButton),", run_js,
+    )
+    assert receipt_clicks == ["loadMoreInvoices", "clickReceiptButton"]
+    assert (
+        "await pauseBeforeClick();\n    confirmBillingOrg(tabId, org.uuid);\n"
+        "    const more = await tryExec(tabId, loadMoreInvoices,"
+    ) in _function(run_js, "collectInvoiceRows")
+    assert (
+        "await pauseBeforeClick();\n  let tracker;\n  let clickCalled = false;\n"
+        "  try {\n    try {\n      await chrome.storage.session.set({ routing: { prefix } });\n"
+        "      tracker = trackDownload(WAIT.download);\n      clickCalled = true;\n"
+        "      const clicked = await exec(tabId, clickReceiptButton,"
+    ) in _function(run_js, "downloadReceipt")
 
 
 def test_check_login_does_not_wait_for_a_person():
@@ -409,7 +506,7 @@ def test_check_login_does_not_wait_for_a_person():
         in check
     # API はアプリが表示されたときだけ、時間の上限を付けて読む
     assert ('if (page === "app") {\n      api = apiOutcome(await exec(tabId, fetchOrganizations, '
-            "[WAIT.api]));") in check
+            "[APP_PAGE, WAIT.api]));") in check
     # 途中の失敗も観測として session.json に書く
     assert "} catch (e) {\n    api = { ok: false, status: null, reason: errorText(e) };" in check
     assert check.rstrip().endswith(
@@ -463,17 +560,19 @@ def test_fetch_organizations_has_a_time_limit():
     """API の読み取りに時間の上限を付け、呼び出し側が WAIT.api を渡す（タブ内では外側を参照しない）。"""
     run_js = _text("run.js")
     fetch_orgs = _function(run_js, "fetchOrganizations")
-    assert fetch_orgs.startswith("function fetchOrganizations(timeoutMs) {")
+    assert fetch_orgs.startswith("function fetchOrganizations({ origin, path }, timeoutMs) {")
     assert "signal: AbortSignal.timeout(timeoutMs)," in fetch_orgs
     assert "WAIT" not in fetch_orgs
     # 応答のヘッダが届いた後に本文の読み取りで失敗しても、受け取った status を残す
     assert "let status = null;\n  try {" in fetch_orgs
     assert ("status = res.status;\n    if (!res.ok) return { ok: false, status, reason: `HTTP ${status}` };"
             in fetch_orgs)
-    assert "} catch (e) {\n    return { ok: false, status, reason:" in fetch_orgs
-    assert "status: null" not in fetch_orgs and "status: res.status" not in fetch_orgs
+    assert ("} catch (e) {\n    if (wrongPage()) return unexpected;\n"
+            "    return { ok: false, status, reason:") in fetch_orgs
+    after_page_check = fetch_orgs.split("if (wrongPage()) return unexpected;", 1)[1]
+    assert "status: null" not in after_page_check and "status: res.status" not in after_page_check
     # 組織一覧とログインの確認の両方が同じ上限を渡す
-    assert run_js.count("exec(tabId, fetchOrganizations, [WAIT.api])") == 2
+    assert run_js.count("exec(tabId, fetchOrganizations, [APP_PAGE, WAIT.api])") == 2
     assert "exec(tabId, fetchOrganizations)" not in run_js
 
 
