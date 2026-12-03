@@ -192,6 +192,8 @@ def test_receipts_with_synthetic_billing_and_invoice_pages():
         "duplicate-later-size-unknown", "duplicate-earlier-size-unknown",
         "duplicate-invalid-name", "abort-no-start", "abort-no-finish", "abort-interrupted",
         "abort-search-error", "abort-wrong-place", "abort-click-rejected", "abort-click-missing",
+        "receipt-steps-success", "receipt-steps-no-button", "receipt-steps-no-start",
+        "receipt-timeout-wait", "receipt-timeout-click", "receipt-timeout-table",
         "org-members-wrong", "org-billing-unconfirmed", "org-billing-mixed", "org-stripe-initial",
         "org-stripe-after-load", "org-stripe-before-click", "org-organizations-after-read",
         "org-one-request-no-stripe", "org-stripe-during-first-invoice",
@@ -223,8 +225,11 @@ def test_download_behavior_with_real_extension_functions():
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     result = json.loads(proc.stdout)
-    assert len(result["passed"]) == 19
+    assert len(result["passed"]) == 24
     assert "csv_active_run" in result["passed"]
+    assert {name for name in result["passed"] if name.startswith("exec_")} == {
+        "exec_completes", "exec_rejects", "exec_timeout", "exec_late_resolve", "exec_late_reject",
+    }
     assert set(result["csvPassed"]) == {
         "not_started", "not_finished", "slow_start", "trigger_error", "since_plus_one",
         "old_matching_then_valid", "old_foreign_then_valid", "old_matching_then_timeout",
@@ -236,7 +241,8 @@ def test_download_behavior_with_real_extension_functions():
         "code_not_finished",
         "code_unexpected_source", "code_plain_error", "members_and_spend_not_started",
         "code_not_started_and_remove_failed", "code_only_remove_failed", "remove_already_closed",
-        "switch_failed",
+        "switch_failed", "members_click_timeout", "code_click_timeout", "code_month_timeout",
+        "code_foreign_and_click_timeout", "code_retry_click_timeout",
     }
 
 
@@ -523,6 +529,7 @@ def test_run_page_varies_the_pauses_between_operations():
         "await pauseBeforeClick();\n  let tracker;\n  let clickCalled = false;\n"
         "  try {\n    try {\n      await chrome.storage.session.set({ routing: { prefix } });\n"
         "      tracker = trackDownload(WAIT.download);\n      clickCalled = true;\n"
+        "      log(`  receipt ${date}: clicking`);\n"
         "      const clicked = await exec(tabId, clickReceiptButton,"
     ) in _function(run_js, "downloadReceipt")
 

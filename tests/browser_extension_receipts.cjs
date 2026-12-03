@@ -45,13 +45,14 @@ function clock() {
     static now() { return Date.UTC(2026, 11, 2) + now; }
   }
   const add = (fn, delay) => {
-    timers.set(++sequence, { time: now + delay, fn });
+    timers.set(++sequence, { time: now + delay, delay, fn });
     return sequence;
   };
   return {
     globals: { setTimeout: add, clearTimeout: (id) => timers.delete(id), Date: VirtualDate },
     add,
     time: () => now,
+    pending: (delay) => [...timers.values()].filter((timer) => timer.delay === delay).length,
     async finish(promise) {
       let settled = false;
       const outcome = Promise.resolve(promise).finally(() => { settled = true; });
@@ -195,7 +196,7 @@ function makeHarness({
   const nav = event(), requests = event(), created = event(), changed = event(), determine = event();
   const local = {}, session = {};
   const calls = { create: [], update: [], get: [], cookies: [], storage: [], scripts: [],
-    saves: [], routing: [], statuses: [], console: [], clicks: [], fetches: [], modelErrors: [] };
+    saves: [], routing: [], statuses: [], console: [], timedLog: [], clicks: [], fetches: [], modelErrors: [] };
   const items = new Map(), blobs = new Map(), downloadErrors = new Set();
   const tabId = 202;
   let org, current, tab, seq = 0;
@@ -327,6 +328,7 @@ function makeHarness({
         call.url = current.location.href;
         if (mode === "throw") throw error();
         if (mode === "missing") return [];
+        if (mode === "suspend") return new Promise(() => {});
         try {
           const result = mode === undefined ? await inPage(func.toString(), current, args, time, {
             AbortSignal,
@@ -386,7 +388,7 @@ function makeHarness({
   const window = {};
   window.top = window;
   const globals = { chrome, URL: BlobURL, Blob, ...time.globals,
-    console: { log: (line) => calls.console.push(line) } };
+    console: { log: (line) => { calls.console.push(line); calls.timedLog.push([time.time(), line]); } } };
   vm.runInNewContext(background, globals, { filename: "background.js" });
   const tabsCompleteListeners = nav.listeners.size;
   const context = vm.createContext({
@@ -404,6 +406,7 @@ function makeHarness({
       assert.deepEqual(calls.modelErrors, [], "模型で扱わない操作またはページ内の例外");
       assert.equal(nav.listeners.size, tabsCompleteListeners, "遷移の受け口が残っている");
       assert.equal(created.listeners.size + changed.listeners.size, 0, "追跡の受け口が残っている");
+      assert.equal(time.pending(180000), 0, "タブ内処理の上限のタイマーが残っている");
       assert.deepEqual(session, {}, "振り分けや実行中の登録が残っている");
       const saved = (name) => calls.saves.filter(([file]) => file === name).map(([, value]) => value);
       return Object.assign(calls, {
@@ -1294,6 +1297,57 @@ async function abortRuns() {
   }
 }
 
+const receiptSteps = (calls) => calls.final.log.map((line) => line.slice(9))
+  .filter((line) => line.startsWith("  receipt 2026-11-18:"));
+const expectedReceiptSteps = ["waiting for the button", "clicking", "clicked; waiting for the download",
+  "download confirmed"].map((step) => "  receipt 2026-11-18: " + step);
+
+async function receiptTimeoutsAndSteps() {
+  for (const [mode, count, reason] of [
+    ["success", 4, undefined], ["no-button", 1, "receipt button not found"],
+    ["no-start", 3, "download did not start"],
+  ]) {
+    await scene("receipt-steps-" + mode, async () => {
+      const calls = await execute({input: singleOrg, receipt({url, download}) {
+        return pageAt(url, node("body", {}, ...(mode === "no-button" ? [] : [
+          button(receiptText, {onClick: () => download({mode})}),
+        ])));
+      }});
+      assert.deepEqual(calls.final.orgs[0].receipts, [reason ? failedRow(reason) : succeededRow(1)]);
+      assert.deepEqual(receiptSteps(calls), expectedReceiptSteps.slice(0, count));
+      assertNoMarkers(calls);
+    });
+  }
+  for (const [stage, functionName] of [
+    ["wait", "waitForReceiptButton"], ["click", "clickReceiptButton"], ["table", "readInvoiceTable"],
+  ]) {
+    await scene("receipt-timeout-" + stage, async () => {
+      const calls = await withBadRow({inject({name, org, url, when}) {
+        if (when === "before" && name === functionName && org === orgs[0].uuid &&
+            (stage === "table" || url === invoice(1))) return "suspend";
+      }});
+      const script = calls.scripts.find(({name, org}) => name === functionName && org === orgs[0].uuid);
+      const warning = calls.timedLog.filter(([, line]) => line.slice(9) ===
+        `  no response from the work tab (${functionName})`);
+      assert.equal(warning.length, 1);
+      assert.equal(warning[0][0] - script.time, 180000);
+      assert.equal(calls.create.length, 1, "領収書では作業タブを開き直さない");
+      if (stage === "table") assertSpaceFailure(calls, "page not readable");
+      else if (stage === "wait") assertRowFailure(calls, "page not readable", {scripts: [functionName]});
+      else {
+        assert.deepEqual(calls.final.orgs, [{dir: orgs[0].dir, ok: true, rows: 2, matched: 2,
+          receipts: [failedRow("click outcome unknown"), failedRow("not processed")]},
+        failed("not processed", orgs[1].dir)]);
+        assert.deepEqual(calls.invoiceURLs, [invoice(1)]);
+        assert.deepEqual(calls.clicks, []);
+        assert.deepEqual(receiptSteps(calls), expectedReceiptSteps.slice(0, 2));
+        assert.deepEqual(calls.saves.map(([file]) => file), ["progress.json", "session.json", "manifest.json"]);
+      }
+      assertNoMarkers(calls);
+    });
+  }
+}
+
 async function orgChecks() {
   const other = orgs[1].uuid;
   for (const name of ["members-wrong", "billing-unconfirmed", "billing-mixed", "stripe-initial",
@@ -1431,6 +1485,7 @@ async function records() {
   await receiptPageChanges();
   await rowFailures();
   await abortRuns();
+  await receiptTimeoutsAndSteps();
   await orgChecks();
   await records();
   assert(passed.length > 0, "場面名が見つからない");

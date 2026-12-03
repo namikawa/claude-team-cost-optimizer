@@ -106,6 +106,7 @@ const WAIT = {
   human: 10 * 60000,     // ログイン・外部セキュリティ検証を人が済ませるまで
   orgConfirm: 15000,     // 組織の切替の確認
   button: 60000,         // ボタンが現れて有効になるまで
+  exec: 180000,          // 実行ページが作業タブの応答を待つ上限
   download: 120000,      // ダウンロードの完了
   savedFile: 30000,      // progress.json・manifest.json・orgs.json・session.json の保存
   loginState: 20000,     // ログインの確認で、ページの状態（アプリかログイン画面）が定まるまで
@@ -592,8 +593,21 @@ function clickReceiptButton(url) {
 // ---- 実行ページ側のヘルパ ----
 
 async function exec(tabId, func, args = []) {
-  const res = await chrome.scripting.executeScript({ target: { tabId }, func, args });
-  return res && res[0] ? res[0].result : undefined;
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      log(`  no response from the work tab (${func.name})`);
+      reject(Object.assign(new Error("page did not respond"), { pageResponseTimeout: true }));
+    }, WAIT.exec);
+  });
+  try {
+    const res = await Promise.race([
+      chrome.scripting.executeScript({ target: { tabId }, func, args }), timeout,
+    ]);
+    return res && res[0] ? res[0].result : undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // 遷移の途中などで実行できなければ undefined（待ち合わせの見回りに使う）
@@ -1030,7 +1044,8 @@ async function openInvoicePage(tabId, url) {
   return true;
 }
 
-async function downloadReceipt(tabId, url, prefix) {
+async function downloadReceipt(tabId, url, prefix, date) {
+  log(`  receipt ${date}: waiting for the button`);
   const present = await tryExec(tabId, waitForReceiptButton, [url, WAIT.receiptButton]);
   if (!present) throw new OperationFailure("page not readable");
   if (!present.ok) throw new OperationFailure(present.reason);
@@ -1042,11 +1057,15 @@ async function downloadReceipt(tabId, url, prefix) {
       await chrome.storage.session.set({ routing: { prefix } });
       tracker = trackDownload(WAIT.download);
       clickCalled = true;
+      log(`  receipt ${date}: clicking`);
       const clicked = await exec(tabId, clickReceiptButton, [url]);
       if (clicked?.ok === false) throw new OperationFailure(clicked.reason);
       if (clicked?.ok !== true) throw new OperationFailure("click outcome unknown");
+      log(`  receipt ${date}: clicked; waiting for the download`);
       try {
-        return await tracker.promise;
+        const item = await tracker.promise;
+        log(`  receipt ${date}: download confirmed`);
+        return item;
       } catch (e) {
         throw new OperationFailure(e?.downloadReason || "download not confirmed");
       }
@@ -1080,7 +1099,7 @@ async function collectReceipt(tabId, uuid, row, prefix, received, receipts) {
   if (!opened) return receiptFailure({ date }, "invoice page not opened");
   let item;
   try {
-    item = await downloadReceipt(tabId, url, prefix);
+    item = await downloadReceipt(tabId, url, prefix, date);
   } catch (e) {
     return receiptFailure({ date }, e instanceof OperationFailure ? e.message : null);
   }
@@ -1258,8 +1277,9 @@ async function runExport(spec, tabId) {
           results.push({ dir: org.dir, kind, ok: true, ...saved });
           log(`[${org.dir}] ${kind}: ok ${saved.filename}`);
         } catch (e) {
-          if (e?.downloadReason === "download did not start") {
-            tabId = await replaceWorkTab(tabId);
+          const notStarted = e?.downloadReason === "download did not start";
+          if (notStarted || e?.pageResponseTimeout) tabId = await replaceWorkTab(tabId);
+          if (notStarted) {
             if (retried) codeRetryAllowed = false;
             if (kind === "code" && codeRetryAllowed) {
               log(`[${org.dir}] code: download did not start; retrying in a new tab`);

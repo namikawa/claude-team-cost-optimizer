@@ -25,7 +25,8 @@ const exportRunSource = [
   csvSource,
   run.match(/^const KINDS = [^\n]*;$/m)[0],
   run.match(/^const ACTIVE_RUN_TTL_MS = [^\n]*;$/m)[0],
-  ...["replaceWorkTab", "refreshActiveRun", "otherActiveRun", "saveProgress", "runExport"].map(functionSource),
+  ...["exec", "exportMembers", "replaceWorkTab", "refreshActiveRun", "otherActiveRun", "saveProgress",
+    "runExport"].map(functionSource),
 ].join("\n");
 const flush = () => new Promise(setImmediate);
 const passed = [];
@@ -410,6 +411,10 @@ const notStarted = "download did not start";
 const notFinished = "download did not finish";
 const unexpectedSource = "unexpected download source";
 const pressError = "export button not present";
+const pageTimeout = "page did not respond";
+const clickTimeout = "click timeout";
+const foreignClickTimeout = "foreign click timeout";
+const monthTimeout = "month timeout";
 const order = [
   ["first", "members"], ["first", "spend"], ["first", "code"],
   ["second", "code"], ["third", "members"], ["third", "spend"],
@@ -417,7 +422,7 @@ const order = [
 
 async function checkExportRun({
   name, outcomes = {}, tabsByExport = {}, switchTabs = [17, 17, 17], failures = {},
-  switchFailure, holdClose, removeFails, replacements = 0,
+  switchFailure, holdClose, removeFails, replacements = 0, hangs = [], noClick = [],
 }) {
   const plan = {orgs: [
     {dir: "first", kinds: ["code", "spend", "members"]},
@@ -425,6 +430,7 @@ async function checkExportRun({
     {dir: "third", kinds: ["spend", "members"]},
   ]};
   const logLines = [], statuses = [], switches = [], attempts = [], writes = [], tabEvents = [];
+  const clicks = [];
   const activeRunWrites = [];
   const sessionRecord = {cookie_found: true};
   const session = {activeRun: {run_id: "probe", started_at: t0}};
@@ -436,11 +442,26 @@ async function checkExportRun({
   let closeHeld = false;
   let routingWrites = 0, failedRemovals = 0;
   let latestItem;
+  let pageOutcome, pageTab, pageKind;
   let nextTab = 17;
+  const press = async (kind, outcome) => {
+    if (outcome === notStarted || outcome === clickTimeout) return;
+    if (outcome === pressError || outcome === "plain") throw new Error(outcome === "plain" ? notStarted : outcome);
+    const foreign = outcome === unexpectedSource || outcome === foreignClickTimeout;
+    latestItem = {id: attempts.length, url: foreign ? "https://example.invalid/" : csvOrigin + "synthetic",
+      startTime: new time.Date().toISOString(), filename: "/downloads/" + kind + ".csv",
+      state: outcome === notFinished ? "in_progress" : "complete"};
+    onCreated.emit(latestItem);
+  };
   const context = vm.createContext({
     runId: "probe", runMode: "current", MODE_TEXT: {current: "当月"}, results: [], logLines,
     setStatus: (status) => statuses.push(status),
     log: (line) => logLines.push(line),
+    PAGES: {code: "code"}, EXPECTED_PAGE: {code: "code", members: "members"},
+    LABEL: {codeExport: "Export", membersExport: "Export"},
+    openPage: async () => {}, ensureOrg: async () => {}, pauseBeforeClick: async () => {},
+    codeMonth: function codeMonth() {}, waitForCodeData: function waitForCodeData() {},
+    clickButton: function clickButton() {}, prefixFor: (org, kind) => `${org.dir}/${kind}`,
     seenOrgs, seenBillingOrgs,
     switchOrg: async (tabId, org) => {
       switches.push([org.dir, tabId]);
@@ -470,6 +491,8 @@ async function checkExportRun({
         remove: async (id) => {
           assert.equal(seenOrgs.has(id), false, name);
           assert.equal(seenBillingOrgs.has(id), false, name);
+          assert.equal(onCreated.listeners.size + onChanged.listeners.size, 0, name);
+          if (!removeFails) assert.equal(session.routing, undefined, name);
           tabEvents.push(["remove", id]);
           if (holdClose && !closeHeld) {
             closeHeld = true;
@@ -491,6 +514,16 @@ async function checkExportRun({
           return {id};
         },
       },
+      scripting: {executeScript: async ({target, func}) => {
+        assert.equal(target.tabId, pageTab, name);
+        if (func.name === "codeMonth" && pageOutcome === monthTimeout) return new Promise(() => {});
+        if (func.name === "clickButton") {
+          clicks.push(attempts.length - 1);
+          await press(pageKind, pageOutcome);
+          if ([clickTimeout, foreignClickTimeout].includes(pageOutcome)) return new Promise(() => {});
+        }
+        return [{result: {ok: true}}];
+      }},
       downloads: {onCreated, onChanged, search: async ({id}) => {
         assert.equal(id, latestItem.id, name);
         return [latestItem];
@@ -507,14 +540,13 @@ async function checkExportRun({
     const attempt = counters.get(key) ?? 0;
     counters.set(key, attempt + 1);
     const outcome = outcomes[key]?.[attempt];
-    return context.exportCsv(key, async () => {
-      if (outcome === notStarted) return;
-      if (outcome === pressError || outcome === "plain") throw new Error(outcome === "plain" ? notStarted : outcome);
-      latestItem = {id: attempts.length, url: outcome === unexpectedSource ? "https://example.invalid/" : csvOrigin + "synthetic",
-        startTime: new time.Date().toISOString(), filename: "/downloads/" + kind + ".csv",
-        state: outcome === notFinished ? "in_progress" : "complete"};
-      onCreated.emit(latestItem);
-    });
+    if (kind === "code" || kind === "members") {
+      pageOutcome = outcome;
+      pageTab = tabId;
+      pageKind = kind;
+      return kind === "code" ? context.exportCode(tabId, org) : context.exportMembers(tabId, org);
+    }
+    return context.exportCsv(key, () => press(kind, outcome));
   }]));
 
   let settled = false;
@@ -550,6 +582,10 @@ async function checkExportRun({
     .flatMap(([dir, kind]) => (tabsByExport[`${dir}/${kind}`] ?? [switchByOrg[dir]])
       .map((id) => [dir, kind, id]));
   assert.deepEqual(attempts, expectedAttempts, name);
+  assert.deepEqual(clicks, expectedAttempts.flatMap(([dir, kind], index) =>
+    kind === "members" || (kind === "code" && !noClick.includes(dir)) ? [index] : []), name);
+  assert.deepEqual(logLines.filter((line) => line.startsWith("  no response from the work tab")),
+    hangs.map((func) => `  no response from the work tab (${func})`), name);
   assert.deepEqual(tabEvents, Array.from({length: replacements}, (_, i) => [
     ["remove", 17 + i], ["removed", 17 + i], ["create", 18 + i],
   ]).flat(), name);
@@ -630,6 +666,55 @@ async function checkActiveRun() {
   passed.push("csv_active_run");
 }
 
+async function checkExec(name) {
+  const time = virtualClock();
+  const logs = [];
+  let resolveScript, rejectScript;
+  const context = vm.createContext({
+    ...time.globals, log: (line) => logs.push(line),
+    chrome: {scripting: {executeScript: ({target, func, args}) => {
+      assert.equal(target.tabId, 17, name);
+      assert.equal(func.name, "synthetic", name);
+      assert.deepEqual(args, [1], name);
+      return new Promise((resolve, reject) => { resolveScript = resolve; rejectScript = reject; });
+    }}},
+  });
+  vm.runInContext(csvSource + "\n" + functionSource("exec"), context);
+  let outcome;
+  const pending = context.exec(17, function synthetic() {}, [1]).then(
+    (value) => { outcome = {value}; }, (error) => { outcome = {error}; },
+  );
+  const early = name === "exec_completes" || name === "exec_rejects";
+  if (early) {
+    await time.advanceTo(1000);
+    if (name === "exec_completes") resolveScript([{result: "ready"}]);
+    else rejectScript(new Error("script failed"));
+  } else {
+    await time.advanceTo(179999);
+    assert.equal(outcome, undefined, name);
+    assert.deepEqual(logs, [], name);
+    await time.advanceTo(180000);
+  }
+  await flush();
+  assert(outcome, name);
+  await pending;
+  assert.equal(time.timers.size, 0, name);
+  if (early) {
+    assert.deepEqual(logs, [], name);
+    if (name === "exec_completes") assert.equal(outcome.value, "ready", name);
+    else assert.equal(outcome.error?.message, "script failed", name);
+  } else {
+    assert.equal(outcome.error?.message, pageTimeout, name);
+    assert.equal(outcome.error.pageResponseTimeout, true, name);
+    if (name === "exec_late_resolve") resolveScript([{result: "late"}]);
+    if (name === "exec_late_reject") rejectScript(new Error("late"));
+    await flush();
+    assert.deepEqual(logs, ["  no response from the work tab (synthetic)"], name);
+    assert.equal(time.timers.size, 0, name);
+  }
+  passed.push(name);
+}
+
 (async () => {
   for (const name of ["normal", "immediate", "unrelated_first", "wrong_search", "late_response", "late_reject",
     "download_reject", "invalid_id", "search_reject", "interrupted", "timeout", "windows_path",
@@ -637,6 +722,9 @@ async function checkActiveRun() {
   await checkBackground();
   await checkConcurrent();
   await checkActiveRun();
+  for (const name of ["exec_completes", "exec_rejects", "exec_timeout", "exec_late_resolve", "exec_late_reject"]) {
+    await checkExec(name);
+  }
   for (const [name, options] of [
     ["not_started", {noStart: true}], ["not_finished", {}], ["slow_start", {success: true}],
     ["trigger_error", {}], ["since_plus_one", {success: true, offset: 1}],
@@ -675,6 +763,20 @@ async function checkActiveRun() {
     {name: "remove_already_closed", outcomes: {"first/code": [notStarted]}, holdClose: "reject",
       tabsByExport: {"first/code": [17, 18]}, switchTabs: [17, 18, 18], replacements: 1},
     {name: "switch_failed", switchFailure: "first"},
+    {name: "members_click_timeout", outcomes: {"first/members": [clickTimeout]},
+      tabsByExport: {"first/spend": [18], "first/code": [18]}, switchTabs: [17, 18, 18],
+      replacements: 1, failures: {"first/members": pageTimeout}, hangs: ["clickButton"]},
+    {name: "code_click_timeout", outcomes: {"first/code": [clickTimeout], "second/code": [notStarted]},
+      tabsByExport: {"second/code": [18, 19]}, switchTabs: [17, 18, 19], replacements: 2,
+      failures: {"first/code": pageTimeout}, hangs: ["clickButton"]},
+    {name: "code_month_timeout", outcomes: {"first/code": [monthTimeout]},
+      switchTabs: [17, 18, 18], replacements: 1, failures: {"first/code": pageTimeout}, hangs: ["codeMonth"],
+      noClick: ["first"]},
+    {name: "code_foreign_and_click_timeout", outcomes: {"first/code": [foreignClickTimeout]},
+      switchTabs: [17, 18, 18], replacements: 1, failures: {"first/code": pageTimeout}, hangs: ["clickButton"]},
+    {name: "code_retry_click_timeout", outcomes: {"first/code": [notStarted, clickTimeout], "second/code": [notStarted]},
+      tabsByExport: {"first/code": [17, 18], "second/code": [19, 20]}, switchTabs: [17, 19, 20],
+      replacements: 3, failures: {"first/code": pageTimeout}, hangs: ["clickButton"]},
   ]) await checkExportRun(scenario);
   console.log(JSON.stringify({passed, csvPassed, exportRunPassed}));
 })().catch((error) => { console.error(error); process.exitCode = 1; });
