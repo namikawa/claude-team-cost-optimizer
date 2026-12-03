@@ -8,7 +8,7 @@
 
 ## 1. P1候補: ブラウザー拡張のダウンロード取り違え対策の要否
 
-- 状態: 対策を採用（2026-10-21）。JSON保存は合成環境の実機受入済み（2026-10-22）。Claude CodeのCSVは自動の押し直しを廃止し、開始を確認できない場合は同じプロファイルの残りの取得を打ち切る。この打ち切りは、CSVの受け取りをclaude.aiのページが作ったダウンロードに限る方式へ置き換える（2026-12-03 決定。[実装ステータス](./roadmap/implementation-status.md)の Step 80）。claude.aiを開いた別のタブからの先着の識別は継続課題
+- 状態: 対策を採用（2026-10-21）。JSON保存は合成環境の実機受入済み（2026-10-22）。Claude CodeのCSVは自動の押し直しを廃止した。開始を確認できない場合に同じプロファイルの残りの取得を打ち切る扱いは、CSVの受け取りを、claude.aiのページが作り保存先の振り分けを置いた後に始まったダウンロードに限る方式へ置き換えた（2026-12-03。[実装ステータス](./roadmap/implementation-status.md)の Step 80）。claude.aiを開いた別のタブからの先着の識別は継続課題
 - 対象: [run.js](../src/seat_analyzer/browser_extension/run.js) の `trackDownload`、[background.js](../src/seat_analyzer/browser_extension/background.js) の `onDeterminingFilename`、[claude_export.py](../src/seat_analyzer/claude_export.py)
 - 採用理由: 専用Chromeと合成データでCSVの先着取り違え・3秒の後処理を超えた遅着の取り違えを再現し、JSON保存中も別件CSVの保存先が変わった。誤採用されたcode CSVを現行CLIは拒否できなかった。証拠と未確認点は[検証記録](./download-probe.md)に残す。実サービスでの発生条件・頻度は未確認。
 - 最小範囲: JSONの保存先を直接指定し、Blob URLごとの独立した登録と自拡張ID・URLの完全一致で固定名を決め、返却IDだけを追跡する。保存完了時に期待パスとの一致を確認し、登録とBlob URLを片付ける。JSON用の共有routingとadoptによるID変更を廃止する。CSVの先着採用・再試行方式は当初のJSON対策の対象外。

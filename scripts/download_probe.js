@@ -6,6 +6,20 @@ if (typeof module !== "undefined" && module.exports) {
   setupBrowser();
 }
 
+function observeTrackDownload(originalTrack, observe) {
+  return (...args) => {
+    const tracker = originalTrack(...args);
+    observe(tracker, ...args);
+    return tracker;
+  };
+}
+
+function mockEvent() {
+  const listeners = new Set();
+  return { addListener: (fn) => listeners.add(fn), removeListener: (fn) => listeners.delete(fn),
+    emit: (...args) => { for (const fn of listeners) fn(...args); } };
+}
+
 async function runMocks() {
   const fs = require("node:fs");
   const path = require("node:path");
@@ -21,13 +35,8 @@ async function runMocks() {
   const cases = [];
   for (const duringWait of [false, true]) {
     const events = [];
-    const event = () => {
-      const listeners = new Set();
-      return { addListener: (fn) => listeners.add(fn), removeListener: (fn) => listeners.delete(fn),
-        emit: (value) => { for (const fn of listeners) fn(value); } };
-    };
-    const onCreated = event();
-    const onChanged = event();
+    const onCreated = mockEvent();
+    const onChanged = mockEvent();
     let releaseDownload;
     let releaseSearch;
     let settled = false;
@@ -79,10 +88,45 @@ async function runMocks() {
     cases.push({case: duringWait ? "unrelated_during_wait" : "unrelated_before_return",
       intended_id: 202, returned_id: returnedId, unrelated_ignored: true, events});
   }
+  const onCreated = mockEvent();
+  const onDeterminingFilename = mockEvent();
+  const stored = {};
+  let item;
+  let observedCondition;
+  const chrome = {runtime: {id: "synthetic-extension", onMessage: mockEvent(), getURL: (name) => name},
+    tabs: {onUpdated: mockEvent()}, storage: {
+      local: {get: async () => ({}), set: async () => {}},
+      session: {get: async (key) => ({[key]: stored[key]}), set: async (data) => Object.assign(stored, data),
+        remove: async (key) => { delete stored[key]; }},
+    }, downloads: {onCreated, onChanged: mockEvent(), onDeterminingFilename,
+      search: async ({id}) => { assert.equal(id, item.id); return [item]; }}};
+  vm.runInNewContext(fs.readFileSync(path.join(root, "extension/background.js"), "utf8"), {chrome});
+  const context = vm.createContext({chrome, setTimeout, clearTimeout, observeTrackDownload,
+    observe: (_tracker, _timeout, _id, condition) => { observedCondition = condition; }});
+  vm.runInContext(source + `
+    trackDownload = observeTrackDownload(trackDownload, observe);
+    globalThis.start = (trigger) => exportWith("probe/code", trigger);`, context);
+  const expectedPath = "probe/code/report.csv";
+  const saved = await context.start(async () => {
+    const { since, source } = stored.routing;
+    assert.equal(source, config.origin + "/");
+    assert.equal(observedCondition?.source, source);
+    assert.equal(observedCondition?.since, since);
+    const download = {id: 203, url: config.origin + "/download", filename: "report.csv",
+      startTime: new Date(since + 1).toISOString(), state: "complete"};
+    const suggestion = await new Promise((resolve) => onDeterminingFilename.emit(download, resolve));
+    assert.equal(suggestion.filename, expectedPath);
+    item = {...download, filename: "/downloads/" + suggestion.filename};
+    onCreated.emit(download);
+  });
+  assert.equal(saved.filename, "report.csv");
+  assert.equal(stored.routing, undefined);
+  cases.push({case: "csv_source", returned_id: item.id, filename: expectedPath,
+    source: observedCondition.source, since: observedCondition.since, startTime: item.startTime});
   const result = {evidence: "node_mock", node: process.version, sources: config.sources, cases,
     limitation: "任意のイベント順を与えたモック。Chromeでの発生や頻度は示さない。"};
   fs.writeFileSync(path.join(root, "results/node_mock.json"), JSON.stringify(result, null, 2) + "\n", "utf8");
-  console.log("Nodeモック2件: 別件ID 101を採用せず、対象ID 202だけで完了。実機とは別の証拠です。");
+  console.log("Nodeモック3件: JSONの対象IDと、CSVの受け取り・振り分けを確認しました。");
 }
 
 function setupBrowser() {
@@ -114,9 +158,7 @@ function setupBrowser() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "session" && changes.routing) record("routing", changes.routing);
   });
-  const originalTrack = trackDownload;
-  trackDownload = (timeoutMs, knownId = null) => {
-    const tracker = originalTrack(timeoutMs, knownId);
+  trackDownload = observeTrackDownload(trackDownload, (tracker, timeoutMs, knownId = null) => {
     const observed = {case: currentCase, tracker: trackers.length + 1, known_id: knownId};
     trackers.push(observed);
     record("tracker_start", {tracker: observed.tracker, timeoutMs, known_id: knownId});
@@ -127,8 +169,7 @@ function setupBrowser() {
       observed.error = String(error.message);
       record("tracker_error", {tracker: observed.tracker, error: observed.error});
     });
-    return tracker;
-  };
+  });
   const pageDownload = async (tabId, url) => {
     record("request_download", {tabId, url});
     await chrome.scripting.executeScript({target: {tabId}, func: (href) => {

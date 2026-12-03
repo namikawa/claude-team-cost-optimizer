@@ -164,7 +164,9 @@ def test_receipts_with_synthetic_billing_and_invoice_pages():
         "spec-nonascii-date", "spec-different-months", "spec-partial-month", "spec-backwards",
         "spec-empty-orgs", "spec-invalid-uuid", "spec-outside-dir", "spec-duplicate-dir",
         "spec-casefold-dir", "spec-nfc-dir", "spec-one-day", "spec-full-month", "spec-leap-month",
-        "success-japanese", "success-english", "more-start-date-spans-pages", "more-absent",
+        "success-japanese", "success-english", "active-run-receipt-updates",
+        "active-run-receipt-update-fails", "active-run-receipt-ttl-row",
+        "active-run-receipt-ttl-space", "more-start-date-spans-pages", "more-absent",
         "more-late-control", "more-restart-stability", "more-outside-control",
         "more-unexpected-initial", "more-unexpected-after-wait", "more-no-growth", "more-limit",
         "more-last-load-suffices", "more-control-form-linked", "more-control-duplicate",
@@ -214,19 +216,41 @@ def test_json_names_are_specified_without_shared_routing():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node が無い環境では動作モックを検査しない")
 def test_download_behavior_with_real_extension_functions():
-    """本番関数で JSON の既知 ID、CSV の一度だけの取得と未開始時の停止を検査する。"""
+    """本番関数で JSON の既知 ID、CSV の出どころと作業タブの交換を検査する。"""
     proc = subprocess.run(
         ["node", str(Path(__file__).with_name("browser_extension_downloads.cjs")), str(EXT)],
         capture_output=True, text=True, check=False, timeout=15,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     result = json.loads(proc.stdout)
-    assert len(result["passed"]) == 18
-    assert set(result["csvPassed"]) == {"not_started", "not_finished", "slow_start", "trigger_error"}
-    assert set(result["exportRunPassed"]) == {
-        "code_not_started", "code_not_finished", "code_plain_error", "members_not_started", "spend_not_started",
-        "code_not_started_and_remove_failed", "code_only_remove_failed",
+    assert len(result["passed"]) == 19
+    assert "csv_active_run" in result["passed"]
+    assert set(result["csvPassed"]) == {
+        "not_started", "not_finished", "slow_start", "trigger_error", "since_plus_one",
+        "old_matching_then_valid", "old_foreign_then_valid", "old_matching_then_timeout",
+        "old_foreign_then_timeout", "foreign", "foreign_trigger_error", "lookalike",
+        "missing_url", "missing_start", "invalid_start",
     }
+    assert set(result["exportRunPassed"]) == {
+        "code_retry_success", "code_retry_not_started", "code_retry_other_error",
+        "code_not_finished",
+        "code_unexpected_source", "code_plain_error", "members_and_spend_not_started",
+        "code_not_started_and_remove_failed", "code_only_remove_failed", "remove_already_closed",
+        "switch_failed",
+    }
+
+
+def test_csv_uses_the_same_download_condition_for_routing_and_tracking():
+    """CSV は振り分けと見張りに同じ受け取りの条件を渡し、領収書は条件を渡さない。"""
+    run = _text("run.js")
+    assert 'const CSV_DOWNLOAD_SOURCE = `blob:${ORIGIN}/`;' in run
+    export = _function(run, "exportWith")
+    assert "const condition = { source: CSV_DOWNLOAD_SOURCE, since: Date.now() };" in export
+    assert "set({ routing: { prefix, ...condition } })" in export
+    assert "trackDownload(WAIT.download, null, condition)" in export
+    receipt = _function(run, "downloadReceipt")
+    assert "set({ routing: { prefix } })" in receipt
+    assert "trackDownload(WAIT.download)" in receipt
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node が無い環境では動作モックを検査しない")
@@ -451,6 +475,7 @@ def test_run_page_guards_against_other_runs():
     assert "started.slice(-500)" in run_js
     assert "chrome.storage.session.get(\"activeRun\")" in run_js
     assert "ACTIVE_RUN_TTL_MS = 60 * 60 * 1000" in run_js
+    assert "Date.now() - activeRun.started_at < ACTIVE_RUN_TTL_MS" in run_js
     assert "await releaseActiveRun(runId);" in run_js
 
 

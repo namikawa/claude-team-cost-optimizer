@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Synthetic blob download probe",
+  "version": "1.0",
+  "description": "合成のページだけを相手にする使い捨ての検証用",
+  "permissions": ["downloads", "tabs", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {"service_worker": "background.js"}
+}

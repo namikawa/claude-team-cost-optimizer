@@ -43,10 +43,15 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 });
 
 // 2. ダウンロードの保存先の振り分け。実行ページが chrome.storage.session の routing に
-//    CSV 取得中に {prefix} を置いている間だけ、自拡張以外のダウンロードを
-//    staging の下の prefix/ に保存する。
+//    CSV または領収書の取得中に routing を置いている間だけ、自拡張以外のダウンロードを
+//    staging の下の prefix/ に保存する。CSV は URL の先頭と開始時刻も確かめる。
 //    拡張機能自身の JSON は Blob URL ごとの登録に完全一致したときだけ保存先を指定する。
 //    CSV はサイトが付けた元のファイル名のまま置き、同名は上書きする。
+function matchesDownloadSource(item, { source, since }) {
+  return typeof item.url === "string" && item.url.startsWith(source)
+    && typeof item.startTime === "string" && Date.parse(item.startTime) >= since;
+}
+
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   const own = item.byExtensionId === chrome.runtime.id;
   const key = `jsonDownload:${item.url}`;
@@ -55,7 +60,8 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
       const filename = data[key];
       if (typeof filename === "string" && filename) suggest({ filename, conflictAction: "overwrite" });
       else suggest();
-    } else if (data.routing && data.routing.prefix) {
+    } else if (data.routing?.prefix && (typeof data.routing.source !== "string"
+      || matchesDownloadSource(item, data.routing))) {
       const routing = data.routing;
       suggest({ filename: `${routing.prefix}/${item.filename}`, conflictAction: "overwrite" });
     } else {

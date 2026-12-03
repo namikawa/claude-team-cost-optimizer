@@ -8,7 +8,7 @@ BACKLOG 項目1の判断材料を集め、JSON保存修正の回帰を確かめ�
 
 `scripts/download_probe.py` は新しい一時ディレクトリに `extension/`、`profile/`、`downloads/`、`results/` を分けて作る。既存のプロファイルと入力・レポートは使わない。ブラウザーは起動しない。
 
-`run.js` から `trackDownload`、`downloadError`、`exportWith`、`saveJson`、`WAIT`、`sleep`、`basename`、`errorText` を原文抽出する。抽出が一意でなければ止まる。`background.js` はバイト一致でコピーし、別の worker から読み込む。元ソースと各抽出部分の SHA-256 は `probe.json` と結果に残す。検証側は `runId` とログの記録先を提供し、tracker に渡す既知ID（`known_id`）と Promise の完了を観測する。Chrome のダウンロードAPIは置き換えず、ファイル名決定のlistenerも追加しない。
+`run.js` から `matchesDownloadSource`、`trackDownload`、`downloadError`、`exportWith`、`saveJson`、`WAIT`、`sleep`、`basename`、`errorText` を原文抽出する。抽出が一意でなければ止まる。`background.js` はバイト一致でコピーし、別の worker から読み込む。元ソースと各抽出部分の SHA-256 は `probe.json` と結果に残す。検証側は `runId` とログの記録先を提供し、tracker に渡す既知ID（`known_id`）と Promise の完了を観測する。CSV として受け取る URL の先頭は、検証側で合成のページの `<origin>/` を与える（本番では `blob:https://claude.ai/`）。Chrome のダウンロードAPIは置き換えず、ファイル名決定のlistenerも追加しない。
 
 拡張の権限は `downloads`、`storage`、`tabs`、`scripting`、ホストは `127.0.0.1` のみ。Cookie権限、コンテンツスクリプト、実サイトへの接続はない。ダウンロードの主体は合成ページのリンクで、専用Chrome上の通常のダウンロードイベントを観測する。実際の claude.ai の URL・referrer・認証・画面操作の成立は証明しない。
 
@@ -33,9 +33,11 @@ node --check <root>/extension/worker.js
 
 `self-check` はパッケージ同梱の既定設定だけを読み、合成したmembers・spend・code CSVを本番の `verify_export` と `place_export` に渡す。配置先も `<root>/results/cli-*/input/` の専用領域で、コピー後のバイト一致まで確かめる。別組織のUUIDを持つmembers/spendは拒否される。同期間のcode CSVは本文の合成マーカーが別組織相当でも通る。この結果は現行CLI検査の限界を示し、ブラウザーで取り違えた証拠にはしない。
 
-修正後のNodeモードは「返却IDが届く前に別件が完了」「返却IDの検索応答待ちに別件が完了」の2順序を与え、どちらも別件ID 101を採用せず対象ID 202だけで完了することをassertする。これは任意順のモックであり、実機の順序や発生頻度とは分けて扱う。本番関数による通常保存、即時完了、検索結果のID照合、遅い応答、失敗時の後片付け、backgroundの保存先の回帰は `uv run pytest tests/test_browser_extension.py tests/test_claude_export.py` で確かめる。
+修正後のNodeモードは「返却IDが届く前に別件が完了」「返却IDの検索応答待ちに別件が完了」の2順序を与え、どちらも別件ID 101を採用せず対象ID 202だけで完了することをassertする。CSV の正常系では、合成のダウンロード1件を、実ブラウザの経路と同じ見張りの包みを通して受け取り、コピーした `background.js` が同じ1件を prefix へ振り分けることを確かめる。これは任意順のモックであり、実機の順序や発生頻度とは分けて扱う。本番関数による通常保存、即時完了、検索結果のID照合、遅い応答、失敗時の後片付け、backgroundの保存先の回帰は `uv run pytest tests/test_browser_extension.py tests/test_claude_export.py` で確かめる。
 
 ## 通常Chromeで実行する
+
+Step 80 の変更後は、以下の実ブラウザでの検証を流し直していない。
 
 1. 別のターミナルでサーバを起動して残す。
 
@@ -56,7 +58,7 @@ node --check <root>/extension/worker.js
 | normal | CSV単独取得後にJSON単独保存 | CSVの対象URL、JSONのknown IDと返却ID、パスと内容 |
 | overwrite | 同一JSONパスへ異なるマーカーを2回保存 | 2回とも同一パスで完了し、実ファイルは第2マーカー、連番の別名がないか |
 | same | 同originの別タブから無関係CSVを先に要求 | 同じURL・referrerでも最初の別件をtrackerが受けるか、別件もprefixへ入るか |
-| foreign | 別ポートのoriginから無関係CSVを先に要求 | URL・referrerのoriginが異なる別件でも追跡・振り分けされるか |
+| foreign | 別ポートのoriginから無関係CSVを先に要求 | 別originのCSVが先着したとき `unexpected download source` で失敗し、別件がprefixへ入らないか |
 | late | 初回応答を10秒遅らせ、保存完了後に次の取得を開始 | 遅い初回の要求が1件だけで、初回と次の取得がそれぞれ意図したCSVで完了するか |
 | json_1〜3 | JSON保存とページCSVを並行して3回 | JSONのknown/返却IDと保存完了、並行CSVがJSON用prefixへ入らずdownloads直下に届くか |
 
@@ -81,10 +83,12 @@ node --check <root>/extension/worker.js
 | `results/server.json` | `loopback_server` | 要求番号、originポート、referrer、応答遅延、合成マーカー、応答終了時刻 |
 | `results/chrome_files.json` | `dedicated_download_files` | downloadsからの相対パス、最終バイト数・ハッシュ・内容 |
 | `results/acceptance.json` | `dedicated_files_acceptance` | 正常パス・内容・上書き・別件CSV分離のJSON受入判定 |
-| `results/node_mock.json` | `node_mock` | 任意に与えた2順序、対象/返却ID、Node版 |
+| `results/node_mock.json` | `node_mock` | JSONの2順序と対象/返却ID、CSVの受け取りと振り分け、Node版 |
 | `results/cli_synthetic.json` | `cli_synthetic` | 本番CLI関数の合成CSV検証・配置、組織識別の限界 |
 
 実機は `cases[].trackers[].returned.id/url/filename` と `known_id`、`cases[].downloads` を比較する。ページ取得の対象IDは対象URLまたは `target_` の名前を持つダウンロードから特定し、JSONの対象IDは `known_id` とする。修正前の記録は `adopted_id` を使う。`late` の第2 tracker が `mode=late` のURLを返した場合、予定した次取得の `mode=next` を受けていない。`created` のイベント順とroutingの切替、サーバの応答終了、実ファイルのマーカーを合わせて誤配置と上書きを判定する。
+
+`foreign` では、別originの取得が先に作られたことを `onCreated` で確かめ、見張りに `unexpected download source` が記録され、別originのダウンロードが prefix の下に入らなかったことを確認する。
 
 結果はケースごとに「再現」「未再現」「条件未成立」「未確認」を記す。要求順だけではChromeの `onCreated` 順を保証しない。現行の `late` では `chrome_live.json` の該当ケースの `single_click` が true なら、サーバーに届いた初回・次取得の要求が各1件で、両方の tracker が期待したURLを返した。`chrome_files.json` で各prefixの保存内容も確認する。以下の2026-10の記録は、自動で押し直す当時のコードで得た結果である。リンクには空の `download` 属性を付け、同originでは遅延応答をページ遷移にしない。ファイル名はサーバの `Content-Disposition` に任せる。タイミングに依存するJSON競合は3回で起きなくても安全の証明にはならない。実機未実施のケースはモック結果で埋めない。
 
@@ -196,13 +200,15 @@ Chrome for Testing 158.0.8127.91（macOS）で合成ページのリンクからC
 
 両方の実行で `background.js` の SHA-256 は `3d0d0c516747bd6495a767b1ac763cf6f56e313d1ce79d7248eb0d232aa92a6f`。初回の応答を10秒、次の応答を5秒遅らせた。サーバーに届いた要求はそれぞれ1件で、`single_click` は true だった。保存したCSVの中身も `late/first/` のID 9は `LATE_FIRST`、`late/next/` のID 10は `TARGET` に一致した（パスの実行固有の接頭辞は省略）。JSONの受入判定は両回とも11項目すべて成功した。
 
-Claude Code のボタン操作の回数は、Node.js v26.13.1で本番の `exportCode` と模擬時計を使って検証した。旧来の8秒を過ぎてからダウンロードが始まる場合も、120秒以内に始まらない場合も、ボタン操作は1回だった。未開始の時間切れと保存先設定の解除失敗が重なるケースでは、後続の組織への切替もCSV取得も行わず、元の失敗理由、解除エラー、未実施の項目が最終結果に残った。開始後の時間切れ、メンバー一覧・支出レポートの未開始、Claude Code のボタン操作のエラーでは後続の取得に進んだ。
+Claude Code のボタン操作の回数は、Node.js v26.13.1で本番の `exportCode` と模擬時計を使って検証した。旧来の8秒を過ぎてからダウンロードが始まる場合も、120秒以内に始まらない場合も、ボタン操作は1回だった。未開始の時間切れと保存先設定の解除失敗が重なるケースでは、後続の組織への切替もCSV取得も行わず、元の失敗理由、解除エラー、未実施の項目が最終結果に残った。開始後の時間切れ、メンバー一覧・支出レポートの未開始、Claude Code のボタン操作のエラーでは後続の取得に進んだ。未開始の時間切れの後に後続の組織を取得しない扱いは、Step 80 で、作業用のタブを開き直して続ける扱いに置き換えた。
 
 ## blobの形のダウンロードとページの破棄（2026-12-03）
 
 claude.ai の CSV は、ページのスクリプトがデータを受け取ってから Blob にして保存する形のダウンロードで、Chrome には URL が `blob:https://claude.ai/` で始まるものとして見える。この形のダウンロードが、押したページを離れた後にも作られるかを、合成のページで確かめた。CSV の受け取りを claude.ai のページが作ったダウンロードに限る方式（設計書 §14.3）の判断材料である。
 
-Chrome for Testing 158.0.8127.107（macOS）に検証用の拡張機能を読み込み、`127.0.0.1` の合成のページを作業タブで開いた。ダウンロードを起こす操作をページの中で実行し、サーバーは応答を6秒遅らせた。操作の2秒後に、拡張機能の API（`chrome.tabs.update`・`chrome.tabs.remove`）で作業タブを移すか閉じ、応答の時刻の4秒後までと、全ケースの後の8秒間に、ダウンロードが作られるかを `chrome.downloads` で観測した。作業タブは、タブを閉じたケースの次を除いて使い回した。実サービスには接続していない。検証用の拡張機能と合成のページは、Step 80 で `scripts/` に置く。
+Chrome for Testing 158.0.8127.107（macOS）に検証用の拡張機能を読み込み、`127.0.0.1` の合成のページを作業タブで開いた。ダウンロードを起こす操作をページの中で実行し、サーバーは応答を6秒遅らせた。操作の2秒後に、拡張機能の API（`chrome.tabs.update`・`chrome.tabs.remove`）で作業タブを移すか閉じ、応答の時刻の4秒後までと、全ケースの後の8秒間に、ダウンロードが作られるかを `chrome.downloads` で観測した。作業タブは、タブを閉じたケースの次を除いて使い回した。実サービスには接続していない。
+
+検証は `scripts/blob_download_probe.py` で流せる。`--load-extension` を受け付ける Chrome（Chrome for Testing か Chromium）の実行ファイルを `--chrome` に渡す（通常の Google Chrome は、コマンドラインからの拡張機能の読み込みを受け付けない）。約2分半で終わり、Chrome は自動で終了する。ケースごとの結果の要約を表示し、期待と違えば終了コードが0以外になる。表示した実行フォルダに `results.json` が残る。
 
 ダウンロードの形は次の3つ。
 

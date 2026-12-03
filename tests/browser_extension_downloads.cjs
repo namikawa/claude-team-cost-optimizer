@@ -12,21 +12,55 @@ const functionSource = (name) => {
   return matches[0][0];
 };
 const source = ["trackDownload", "downloadError", "saveJson"].map(functionSource).join("\n");
+const backgroundRouting = background.slice(background.indexOf("function matchesDownloadSource"));
 const csvSource = [
   run.match(/^const WAIT = \{.*?^\};$/ms)[0],
   run.match(/^const basename = [^\n]*;$/m)[0],
   run.match(/^const errorText = [^\n]*;$/m)[0],
-  ...["trackDownload", "downloadError", "expectOk", "exportWith", "exportCode"].map(functionSource),
+  run.match(/^const ORIGIN = [^\n]*;$/m)[0],
+  run.match(/^const CSV_DOWNLOAD_SOURCE = [^\n]*;$/m)[0],
+  ...["matchesDownloadSource", "trackDownload", "downloadError", "expectOk", "exportWith", "exportCode"].map(functionSource),
 ].join("\n");
 const exportRunSource = [
   csvSource,
   run.match(/^const KINDS = [^\n]*;$/m)[0],
-  ...["saveProgress", "runExport"].map(functionSource),
+  run.match(/^const ACTIVE_RUN_TTL_MS = [^\n]*;$/m)[0],
+  ...["replaceWorkTab", "refreshActiveRun", "otherActiveRun", "saveProgress", "runExport"].map(functionSource),
 ].join("\n");
 const flush = () => new Promise(setImmediate);
 const passed = [];
 const csvPassed = [];
 const exportRunPassed = [];
+const csvOrigin = "blob:https://claude.ai/";
+const t0 = Date.UTC(2026, 11, 3);
+
+function virtualClock() {
+  let now = t0;
+  const timers = new Map();
+  class VirtualDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  return {timers, Date: VirtualDate, globals: {
+    Date: VirtualDate,
+    setTimeout: (callback, delay) => {
+      const id = Symbol("timer");
+      timers.set(id, {at: now + delay, callback});
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
+  }, async advanceTo(time) {
+    now = t0 + time;
+    for (const [id, {at, callback}] of timers) {
+      if (at <= now) {
+        timers.delete(id);
+        callback();
+        await flush();
+      }
+    }
+    await flush();
+  }};
+}
 
 function event() {
   const listeners = new Set();
@@ -165,7 +199,7 @@ async function checkBackground() {
       return {[key]: stored[key]};
     }}},
     downloads: {onDeterminingFilename: {addListener: (fn) => { listener = fn; }}}}});
-  vm.runInContext(background.slice(background.indexOf("chrome.downloads.onDeterminingFilename.addListener")), context);
+  vm.runInContext(backgroundRouting, context);
   const suggestFor = async (item) => {
     let calls;
     let count = 0;
@@ -188,6 +222,20 @@ async function checkBackground() {
   const [suggestion] = await suggestFor({filename: "page.csv"});
   assert.equal(suggestion.filename, "csv-run/spend/page.csv");
   assert.equal(suggestion.conflictAction, "overwrite");
+  const time = virtualClock();
+  stored.routing = {prefix: "csv-run/spend", source: csvOrigin, since: time.Date.now()};
+  const csv = {url: csvOrigin + "synthetic", filename: "page.csv", startTime: new time.Date().toISOString()};
+  for (const offset of [-1, 0, 1]) {
+    const item = {...csv, startTime: new time.Date(time.Date.now() + offset).toISOString()};
+    const actual = await suggestFor(item);
+    assert.deepEqual(actual.map(({filename}) => filename), offset < 0 ? [] : ["csv-run/spend/page.csv"]);
+  }
+  for (const fields of [{url: "blob:https://claude.ai.example/synthetic"}, {url: 1},
+    {startTime: undefined}, {startTime: "invalid"}]) {
+    assert.deepEqual(await suggestFor({...csv, ...fields}), []);
+  }
+  assert.equal((await suggestFor({byExtensionId: "probe-extension", url: "blob:own"}))[0].filename,
+    "probe/manifest.json");
   rejectRead = true;
   assert.equal((await suggestFor({byExtensionId: "probe-extension", url: "blob:own"})).length, 0);
   passed.push("background_routing");
@@ -222,8 +270,7 @@ async function checkConcurrent() {
         return id;
       }, search: async ({id}) => [{...items.get(id)}],
     }}});
-  vm.runInContext(background.slice(background.indexOf("chrome.downloads.onDeterminingFilename.addListener")) +
-    "\n" + source + '\nglobalThis.start = (name) => saveJson(name, {});', context);
+  vm.runInContext(backgroundRouting + "\n" + source + '\nglobalThis.start = (name) => saveJson(name, {});', context);
   const first = context.start("first.json");
   const second = context.start("second.json");
   await flush();
@@ -241,28 +288,19 @@ async function checkConcurrent() {
   passed.push("concurrent_registration");
 }
 
-async function checkCsv(name) {
+async function checkCsv(name, options = {}) {
   const onCreated = event();
   const onChanged = event();
-  const timers = new Map();
+  const time = virtualClock();
   const session = {};
   const removals = [];
   const searches = [];
-  const target = {id: 203, state: "in_progress", filename: "/downloads/probe/code/report.csv"};
-  let now = 0;
-  let nextTimer = 0;
+  const target = {id: 203, state: "in_progress", filename: "/downloads/probe/code/report.csv",
+    url: csvOrigin + "synthetic", startTime: new time.Date(t0 + (options.offset ?? 0)).toISOString()};
   let clicks = 0;
   let settled = false;
-  const advanceTo = async (time) => {
-    now = time;
-    for (const [id, {at, callback}] of timers) {
-      if (at <= now) {
-        timers.delete(id);
-        callback();
-      }
-    }
-    await flush();
-  };
+  let releaseTrigger;
+  let rejectTrigger;
   const clickButton = () => {};
   const context = vm.createContext({
     runMode: "current", PAGES: {code: "code"}, EXPECTED_PAGE: {code: "code"}, LABEL: {codeExport: "Export"},
@@ -272,19 +310,19 @@ async function checkCsv(name) {
     exec: async (_tabId, func) => {
       if (func === clickButton) {
         clicks += 1;
-        assert.equal(session.routing?.prefix, "probe/code");
-        assert.equal(onCreated.listeners.size, 1);
-        assert.equal(onChanged.listeners.size, 1);
+        assert.equal(session.routing?.prefix, "probe/code", name);
+        assert.equal(session.routing?.source, csvOrigin, name);
+        assert.equal(session.routing?.since, t0, name);
+        assert.equal(onCreated.listeners.size, 1, name);
+        assert.equal(onChanged.listeners.size, 1, name);
         if (name === "trigger_error") throw new Error("trigger failed");
+        if (options.unexpected) {
+          await new Promise((resolve, reject) => { releaseTrigger = resolve; rejectTrigger = reject; });
+        }
       }
       return {ok: true};
     },
-    setTimeout: (callback, delay) => {
-      const id = ++nextTimer;
-      timers.set(id, {at: now + delay, callback});
-      return id;
-    },
-    clearTimeout: (id) => timers.delete(id),
+    ...time.globals,
     chrome: {
       storage: {session: {
         set: async (data) => Object.assign(session, data),
@@ -294,7 +332,7 @@ async function checkCsv(name) {
         onCreated, onChanged,
         search: async ({id}) => {
           searches.push(id);
-          assert.equal(id, target.id);
+          assert.equal(id, target.id, name);
           return [{...target}];
         },
       },
@@ -306,154 +344,290 @@ async function checkCsv(name) {
     (error) => { settled = true; return {error}; },
   );
   await flush();
-  assert.equal(clicks, 1);
-  if (name !== "trigger_error") {
-    assert.deepEqual([...timers.values()].map(({at}) => at), [120000]);
-    await advanceTo(9000);
-    assert.equal(clicks, 1, "従来の押し直し時刻を超えても追加のクリックを行わない");
-    assert.equal(settled, false);
-    await advanceTo(110000);
-    if (name !== "not_started") onCreated.emit(target);
+  assert.equal(clicks, 1, name);
+  if (options.unexpected) {
+    onCreated.emit({...target, ...options.unexpected});
     await flush();
-    assert.equal(settled, false);
-    await advanceTo(119999);
-    assert.equal(settled, false);
-    if (name === "slow_start") {
+    assert.equal(time.timers.size + onCreated.listeners.size + onChanged.listeners.size, 0, name);
+    assert.deepEqual(searches, [], name);
+    assert.equal(settled, false, name);
+    assert.deepEqual(removals, [], name);
+    assert(session.routing, name);
+    onCreated.emit(target);
+    if (options.rejectTrigger) rejectTrigger(new Error("trigger failed"));
+    else releaseTrigger({ok: true});
+  } else if (name !== "trigger_error") {
+    assert.deepEqual([...time.timers.values()].map(({at}) => at), [t0 + 120000], name);
+    await time.advanceTo(9000);
+    assert.equal(clicks, 1, "従来の押し直し時刻を超えても追加のクリックを行わない");
+    assert.equal(settled, false, name);
+    await time.advanceTo(110000);
+    if (options.old) {
+      onCreated.emit({...target, id: 201, startTime: new time.Date(t0 - 1).toISOString(),
+        url: options.old === "valid" ? target.url : "https://example.invalid/old.csv"});
+      await flush();
+      assert.equal(settled, false, name);
+      assert.equal(time.timers.size, 1, name);
+      assert.equal(onCreated.listeners.size, 1, name);
+      assert.deepEqual(searches, [], name);
+    }
+    if (!options.noStart) onCreated.emit(target);
+    await time.advanceTo(119999);
+    assert.equal(settled, false, name);
+    if (options.success) {
       target.state = "complete";
       onChanged.emit({id: target.id, state: {current: "complete"}});
     } else {
-      await advanceTo(120000);
+      await time.advanceTo(120000);
     }
   }
+  await flush();
+  assert(settled, name);
   const {value, error} = await outcome;
-  if (name === "slow_start") assert.equal(value?.filename, "report.csv");
-  else if (name === "trigger_error") assert.equal(error?.message, "trigger failed");
-  else if (name === "not_started") assert.equal(error?.downloadReason, "download did not start");
+  if (options.success) assert.equal(value?.filename, "report.csv", name);
+  else if (name === "trigger_error" || options.rejectTrigger) assert.equal(error?.message, "trigger failed", name);
+  else if (options.unexpected) {
+    assert.equal(error?.downloadReason, "unexpected download source", name);
+    assert.equal(error?.message, "unexpected download source", name);
+  } else if (options.noStart) assert.equal(error?.downloadReason, "download did not start", name);
   else {
-    assert.equal(error?.downloadReason, "download did not finish");
-    assert.equal(error?.message, "download did not finish within 120s");
+    assert.equal(error?.downloadReason, "download did not finish", name);
+    assert.equal(error?.message, "download did not finish within 120s", name);
   }
-  assert.equal(clicks, 1);
-  assert.equal(timers.size, 0);
-  assert.equal(onCreated.listeners.size + onChanged.listeners.size, 0);
-  assert.deepEqual(removals, ["routing"]);
-  assert.deepEqual(session, {});
+  assert.equal(clicks, 1, name);
+  assert.equal(time.timers.size, 0, name);
+  assert.equal(onCreated.listeners.size + onChanged.listeners.size, 0, name);
+  assert.deepEqual(removals, ["routing"], name);
+  assert.deepEqual(session, {}, name);
   const searched = searches.length;
   onCreated.emit(target);
   onChanged.emit({id: target.id, state: {current: "complete"}});
-  assert.equal(searches.length, searched);
+  assert.equal(searches.length, searched, name);
   csvPassed.push(name);
 }
 
-async function checkExportRun({name, kind, message, downloadReason, stops, removeFails = false}) {
+const notStarted = "download did not start";
+const notFinished = "download did not finish";
+const unexpectedSource = "unexpected download source";
+const pressError = "export button not present";
+const order = [
+  ["first", "members"], ["first", "spend"], ["first", "code"],
+  ["second", "code"], ["third", "members"], ["third", "spend"],
+];
+
+async function checkExportRun({
+  name, outcomes = {}, tabsByExport = {}, switchTabs = [17, 17, 17], failures = {},
+  switchFailure, holdClose, removeFails, replacements = 0,
+}) {
   const plan = {orgs: [
     {dir: "first", kinds: ["code", "spend", "members"]},
-    {dir: "second", kinds: ["spend", "members"]},
-    {dir: "third", kinds: ["code"]},
+    {dir: "second", kinds: ["code"]},
+    {dir: "third", kinds: ["spend", "members"]},
   ]};
-  const order = [
-    ["first", "members"], ["first", "spend"], ["first", "code"],
-    ["second", "members"], ["second", "spend"], ["third", "code"],
-  ];
-  const logLines = [];
-  const statuses = [];
-  const switches = [];
-  const clicked = [];
-  const writes = [];
-  const session = {cookie_found: true};
-  const onCreated = event();
-  const onChanged = event();
-  const timers = new Map();
-  const routingError = new Error("routing remove rejected");
-  const target = {id: 204, state: "complete", filename: "/downloads/probe/code/report.csv"};
-  let routingPrefix;
-  let removeAttempts = 0;
+  const logLines = [], statuses = [], switches = [], attempts = [], writes = [], tabEvents = [];
+  const activeRunWrites = [];
+  const sessionRecord = {cookie_found: true};
+  const session = {activeRun: {run_id: "probe", started_at: t0}};
+  const onCreated = event(), onChanged = event();
+  const time = virtualClock();
+  const seenOrgs = new Map([[17, ["old"]]]);
+  const seenBillingOrgs = new Map([[17, ["old"]]]);
+  let close;
+  let closeHeld = false;
+  let routingWrites = 0, failedRemovals = 0;
+  let latestItem;
+  let nextTab = 17;
   const context = vm.createContext({
     runId: "probe", runMode: "current", MODE_TEXT: {current: "当月"}, results: [], logLines,
     setStatus: (status) => statuses.push(status),
     log: (line) => logLines.push(line),
-    switchOrg: async (_tabId, org) => switches.push(org.dir),
-    sessionRecord: async () => session,
-    saveJson: async (filename, value) => writes.push({filename, value: JSON.parse(JSON.stringify(value))}),
-    setTimeout: (fn, delay) => {
-      const id = Symbol("timer");
-      timers.set(id, {fn, delay});
-      return id;
+    seenOrgs, seenBillingOrgs,
+    switchOrg: async (tabId, org) => {
+      switches.push([org.dir, tabId]);
+      if (org.dir === switchFailure) throw new Error("organization switch not confirmed");
     },
-    clearTimeout: (id) => timers.delete(id),
+    sessionRecord: async () => sessionRecord,
+    saveJson: async (filename, value) => writes.push({filename, value: JSON.parse(JSON.stringify(value))}),
+    ...time.globals,
     chrome: {
       storage: {session: {
-        set: async ({routing}) => { routingPrefix = routing.prefix; },
+        get: async (key) => ({[key]: session[key]}),
+        set: async (data) => {
+          if (data.routing) routingWrites++;
+          if (data.activeRun) activeRunWrites.push(data.activeRun.started_at);
+          Object.assign(session, data);
+        },
         remove: async (key) => {
-          assert.equal(key, "routing");
-          removeAttempts += 1;
-          throw routingError;
+          assert.equal(key, "routing", name);
+          if (removeFails && session.routing.prefix === "first/code" && !failedRemovals) {
+            failedRemovals++;
+            throw new Error("routing remove rejected");
+          }
+          delete session[key];
         },
       }},
-      downloads: {
-        onCreated, onChanged,
-        search: async ({id}) => {
-          assert.equal(id, target.id);
-          return [target];
+      tabs: {
+        remove: async (id) => {
+          assert.equal(seenOrgs.has(id), false, name);
+          assert.equal(seenBillingOrgs.has(id), false, name);
+          tabEvents.push(["remove", id]);
+          if (holdClose && !closeHeld) {
+            closeHeld = true;
+            try {
+              await new Promise((resolve, reject) => { close = {resolve, reject}; });
+            } finally {
+              close = undefined;
+              tabEvents.push(["removed", id]);
+            }
+          } else tabEvents.push(["removed", id]);
+        },
+        create: async (options) => {
+          assert.equal(close, undefined, name);
+          assert.equal(JSON.stringify(options), '{"url":"about:blank","active":true}', name);
+          const id = ++nextTab;
+          tabEvents.push(["create", id]);
+          seenOrgs.set(id, ["old"]);
+          seenBillingOrgs.set(id, ["old"]);
+          return {id};
         },
       },
+      downloads: {onCreated, onChanged, search: async ({id}) => {
+        assert.equal(id, latestItem.id, name);
+        return [latestItem];
+      }},
     },
   });
   vm.runInContext(exportRunSource + `
-    globalThis.failure = (message, reason) => reason ? downloadError(message, reason) : new Error(message);
-    globalThis.exportCsv = (trigger) => exportWith("probe/code", trigger);
+    globalThis.exportCsv = (prefix, trigger) => exportWith(prefix, trigger);
     globalThis.start = (plan) => runExport(plan, 17);`, context);
-  context.EXPORTERS = Object.fromEntries(["members", "spend", "code"].map((type) => [type, async (_tabId, org) => {
-    clicked.push([org.dir, type]);
-    if (org.dir === "first" && type === kind) {
-      if (removeFails) {
-        return context.exportCsv(async () => {
-          assert.equal(routingPrefix, "probe/code");
-          if (!downloadReason) onCreated.emit(target);
-        });
-      }
-      throw context.failure(message, downloadReason);
-    }
-    return {filename: type + ".csv"};
+  const counters = new Map();
+  context.EXPORTERS = Object.fromEntries(["members", "spend", "code"].map((kind) => [kind, async (tabId, org) => {
+    attempts.push([org.dir, kind, tabId]);
+    const key = `${org.dir}/${kind}`;
+    const attempt = counters.get(key) ?? 0;
+    counters.set(key, attempt + 1);
+    const outcome = outcomes[key]?.[attempt];
+    return context.exportCsv(key, async () => {
+      if (outcome === notStarted) return;
+      if (outcome === pressError || outcome === "plain") throw new Error(outcome === "plain" ? notStarted : outcome);
+      latestItem = {id: attempts.length, url: outcome === unexpectedSource ? "https://example.invalid/" : csvOrigin + "synthetic",
+        startTime: new time.Date().toISOString(), filename: "/downloads/" + kind + ".csv",
+        state: outcome === notFinished ? "in_progress" : "complete"};
+      onCreated.emit(latestItem);
+    });
   }]));
-  const runPromise = context.start(plan);
-  if (removeFails && downloadReason) {
-    await flush();
-    const active = [...timers.values()];
-    assert.equal(active.length, 1);
-    assert.equal(active[0].delay, 120000);
-    active[0].fn();
-  }
-  await runPromise;
 
-  assert.equal(removeAttempts, removeFails ? 1 : 0);
-  assert.equal(timers.size + onCreated.listeners.size + onChanged.listeners.size, 0);
-  assert.deepEqual(switches, stops ? ["first"] : ["first", "second", "third"]);
-  assert.deepEqual(clicked, stops ? order.slice(0, 3) : order);
-  const expected = order.map(([dir, type]) => {
-    if (dir === "first" && type === kind) return {dir, kind: type, ok: false, reason: message};
-    if (stops && dir !== "first") {
-      return {dir, kind: type, ok: false, reason: "not processed after Claude Code download did not start"};
+  let settled = false;
+  const completion = context.start(plan).finally(() => { settled = true; });
+  completion.catch(() => {});
+  await flush();
+  for (let step = 0; !settled; step++) {
+    assert(step < 10, name);
+    if (close) {
+      const before = {attempts: attempts.slice(), routingWrites, tabEvents: tabEvents.slice()};
+      assert.deepEqual(before.attempts, order.slice(0, 3).map(([dir, kind]) => [dir, kind, 17]), name);
+      assert.equal(before.routingWrites, 3, name);
+      assert.deepEqual(before.tabEvents, [["remove", 17]], name);
+      assert.equal(writes.length, 2, name);
+      assert.equal(session.routing, undefined, name);
+      await flush();
+      assert.deepEqual({attempts, routingWrites, tabEvents}, before, name);
+      if (holdClose === "reject") close.reject(new Error("already closed"));
+      else close.resolve();
+      await flush();
+    } else {
+      const [next] = [...time.timers.values()].sort((a, b) => a.at - b.at);
+      assert(next, name);
+      await time.advanceTo(next.at - t0);
     }
-    return {dir, kind: type, ok: true, filename: type + ".csv"};
+  }
+  await completion;
+  assert.equal(failedRemovals, removeFails ? 1 : 0, name);
+  assert.equal(time.timers.size + onCreated.listeners.size + onChanged.listeners.size, 0, name);
+  assert.deepEqual(switches, plan.orgs.map(({dir}, index) => [dir, switchTabs[index]]), name);
+  const switchByOrg = Object.fromEntries(switches);
+  const expectedAttempts = order.filter(([dir]) => dir !== switchFailure)
+    .flatMap(([dir, kind]) => (tabsByExport[`${dir}/${kind}`] ?? [switchByOrg[dir]])
+      .map((id) => [dir, kind, id]));
+  assert.deepEqual(attempts, expectedAttempts, name);
+  assert.deepEqual(tabEvents, Array.from({length: replacements}, (_, i) => [
+    ["remove", 17 + i], ["removed", 17 + i], ["create", 18 + i],
+  ]).flat(), name);
+  assert.equal(logLines.filter((line) => line === "  work tab replaced").length, replacements, name);
+  for (const dir of ["first", "second"]) {
+    const retries = (tabsByExport[`${dir}/code`]?.length ?? 1) - 1;
+    assert.equal(logLines.filter((line) =>
+      line === `[${dir}] code: download did not start; retrying in a new tab`).length, retries, name);
+  }
+  const expected = order.map(([dir, kind]) => {
+    const reason = dir === switchFailure ? "organization switch not confirmed" : failures[`${dir}/${kind}`];
+    return reason ? {dir, kind, ok: false, reason} : {dir, kind, ok: true, filename: kind + ".csv"};
   });
+  const progressSizes = order.flatMap(([dir], index) => dir !== switchFailure || order[index + 1]?.[0] !== dir
+    ? [index + 1] : []);
   assert.deepEqual(writes.map(({filename}) => filename), [
-    ...order.map(() => "progress.json"), "session.json", "manifest.json",
-  ]);
-  assert.deepEqual(writes.at(-2).value, session);
-  assert.equal(writes.at(-1).value.run_id, "probe");
-  assert.equal(writes.at(-1).value.mode, "current");
-  assert.deepEqual(writes.at(-1).value.results, expected);
-  if (removeFails && downloadReason) {
-    assert.ok(writes.at(-1).value.log.includes("routing not removed: routing remove rejected"));
+    ...progressSizes.map(() => "progress.json"), "session.json", "manifest.json",
+  ], name);
+  assert.equal(activeRunWrites.length, progressSizes.length, name);
+  assert.equal(activeRunWrites.at(-1), time.Date.now(), name);
+  assert.deepEqual(writes.at(-2).value, sessionRecord, name);
+  const {results, run_id, mode, log} = writes.at(-1).value;
+  assert.equal(run_id, "probe", name);
+  assert.equal(mode, "current", name);
+  for (const [dir, count] of [["first", 3], ["second", 1], ["third", 2]]) {
+    assert.equal(results.filter((row) => row.dir === dir).length, count, name);
+  }
+  assert.equal(results.length, 6, name);
+  assert.deepEqual(results, expected, name);
+  assert(!results.some(({reason}) => reason?.startsWith("not processed after")), name);
+  if (removeFails && outcomes["first/code"]?.[0] === notStarted) {
+    assert.ok(log.includes("routing not removed: routing remove rejected"), name);
   }
   for (const [index, {value}] of writes.slice(0, -2).entries()) {
-    assert.equal(value.status, "running");
-    assert.deepEqual(value.results, expected.slice(0, index + 1));
+    assert.equal(value.status, "running", name);
+    assert.deepEqual(value.results, expected.slice(0, progressSizes[index]), name);
   }
   const failed = expected.filter(({ok}) => !ok).length;
-  assert.ok(statuses.at(-1).endsWith(`完了（成功 ${expected.length - failed} 件・失敗 ${failed} 件）`));
+  assert.ok(statuses.at(-1).endsWith(`完了（成功 ${expected.length - failed} 件・失敗 ${failed} 件）`), name);
   exportRunPassed.push(name);
+}
+
+async function checkActiveRun() {
+  const time = virtualClock();
+  const activeRun = {run_id: "probe", started_at: t0};
+  const writes = [], logs = [];
+  let stored = activeRun;
+  let fail = false;
+  const context = vm.createContext({
+    ...time.globals,
+    runId: "probe", runMode: "current", results: [], logLines: [],
+    saveJson: async (name) => writes.push(name),
+    log: (line) => logs.push(line),
+    chrome: {storage: {session: {
+      get: async () => ({activeRun: stored}),
+      set: async ({activeRun}) => {
+        if (fail) throw new Error("storage error");
+        stored = activeRun;
+      },
+    }}},
+  });
+  vm.runInContext(exportRunSource, context);
+  await time.advanceTo(50 * 60000);
+  await context.saveProgress();
+  assert.equal(stored.started_at, time.Date.now(), "CSV の途中経過で更新");
+  await time.advanceTo(70 * 60000);
+  assert.equal(await context.otherActiveRun("other"), "probe", "開始から70分でも進行中");
+  await time.advanceTo(110 * 60000);
+  assert.equal(await context.otherActiveRun("other"), null, "更新からちょうど1時間");
+  stored = {run_id: "other", started_at: t0};
+  await context.saveProgress();
+  assert.deepEqual(stored, {run_id: "other", started_at: t0});
+  stored = activeRun;
+  fail = true;
+  await context.saveProgress();
+  assert.deepEqual(writes, ["progress.json", "progress.json", "progress.json"]);
+  assert.deepEqual(logs, ["activeRun not updated"]);
+  passed.push("csv_active_run");
 }
 
 (async () => {
@@ -462,21 +636,45 @@ async function checkExportRun({name, kind, message, downloadReason, stops, remov
     "register_reject", "remove_reject", "download_remove_reject", "wrong_path"]) await checkSave(name);
   await checkBackground();
   await checkConcurrent();
-  for (const name of ["not_started", "not_finished", "slow_start", "trigger_error"]) await checkCsv(name);
+  await checkActiveRun();
+  for (const [name, options] of [
+    ["not_started", {noStart: true}], ["not_finished", {}], ["slow_start", {success: true}],
+    ["trigger_error", {}], ["since_plus_one", {success: true, offset: 1}],
+    ["old_matching_then_valid", {old: "valid", success: true}],
+    ["old_foreign_then_valid", {old: "foreign", success: true}],
+    ["old_matching_then_timeout", {old: "valid", noStart: true}],
+    ["old_foreign_then_timeout", {old: "foreign", noStart: true}],
+    ["foreign", {unexpected: {url: "https://example.invalid/report.csv"}}],
+    ["foreign_trigger_error", {unexpected: {url: "https://example.invalid/report.csv"}, rejectTrigger: true}],
+    ["lookalike", {unexpected: {url: "blob:https://claude.ai.example/report.csv"}}],
+    ["missing_url", {unexpected: {url: undefined}}],
+    ["missing_start", {unexpected: {startTime: undefined}}],
+    ["invalid_start", {unexpected: {startTime: "not a time"}}],
+  ]) await checkCsv(name, options);
   for (const scenario of [
-    {name: "code_not_started", kind: "code", message: "download did not start",
-      downloadReason: "download did not start", stops: true},
-    {name: "code_not_finished", kind: "code", message: "download did not finish within 120s",
-      downloadReason: "download did not finish", stops: false},
-    {name: "code_plain_error", kind: "code", message: "download did not start", stops: false},
-    {name: "members_not_started", kind: "members", message: "download did not start",
-      downloadReason: "download did not start", stops: false},
-    {name: "spend_not_started", kind: "spend", message: "download did not start",
-      downloadReason: "download did not start", stops: false},
-    {name: "code_not_started_and_remove_failed", kind: "code", message: "download did not start",
-      downloadReason: "download did not start", stops: true, removeFails: true},
-    {name: "code_only_remove_failed", kind: "code", message: "routing remove rejected",
-      stops: false, removeFails: true},
+    {name: "code_retry_success", outcomes: {"first/code": [notStarted], "second/code": [notStarted]},
+      tabsByExport: {"first/code": [17, 18], "second/code": [18, 19]}, switchTabs: [17, 18, 19],
+      replacements: 2, holdClose: "resolve"},
+    {name: "code_retry_not_started", outcomes: {"first/code": [notStarted, notStarted], "second/code": [notStarted]},
+      tabsByExport: {"first/code": [17, 18]}, switchTabs: [17, 19, 20], replacements: 3,
+      failures: {"first/code": notStarted, "second/code": notStarted}},
+    {name: "code_retry_other_error", outcomes: {"first/code": [notStarted, pressError], "second/code": [notStarted]},
+      tabsByExport: {"first/code": [17, 18], "second/code": [18, 19]}, switchTabs: [17, 18, 19],
+      replacements: 2, failures: {"first/code": pressError}},
+    {name: "code_not_finished", outcomes: {"first/code": [notFinished]},
+      failures: {"first/code": "download did not finish within 120s"}},
+    {name: "code_unexpected_source", outcomes: {"first/code": [unexpectedSource]},
+      failures: {"first/code": unexpectedSource}},
+    {name: "code_plain_error", outcomes: {"first/code": ["plain"]}, failures: {"first/code": notStarted}},
+    {name: "members_and_spend_not_started", outcomes: {"first/members": [notStarted], "first/spend": [notStarted]},
+      tabsByExport: {"first/spend": [18], "first/code": [19]}, switchTabs: [17, 19, 19], replacements: 2,
+      failures: {"first/members": notStarted, "first/spend": notStarted}},
+    {name: "code_not_started_and_remove_failed", outcomes: {"first/code": [notStarted]}, removeFails: true,
+      tabsByExport: {"first/code": [17, 18]}, switchTabs: [17, 18, 18], replacements: 1},
+    {name: "code_only_remove_failed", removeFails: true, failures: {"first/code": "routing remove rejected"}},
+    {name: "remove_already_closed", outcomes: {"first/code": [notStarted]}, holdClose: "reject",
+      tabsByExport: {"first/code": [17, 18]}, switchTabs: [17, 18, 18], replacements: 1},
+    {name: "switch_failed", switchFailure: "first"},
   ]) await checkExportRun(scenario);
   console.log(JSON.stringify({passed, csvPassed, exportRunPassed}));
 })().catch((error) => { console.error(error); process.exitCode = 1; });

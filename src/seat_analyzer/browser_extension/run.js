@@ -23,6 +23,7 @@
 // セッションの Cookie は期限だけを見る（値はファイルにもログにも出さない）。
 
 const ORIGIN = "https://claude.ai";
+const CSV_DOWNLOAD_SOURCE = `blob:${ORIGIN}/`;
 const KINDS = ["members", "spend", "code"];
 const KIND_DIRS = { members: "members", spend: "spend", code: "code-analytics" };
 const PAGES = {
@@ -220,7 +221,7 @@ async function claimRun(id) {
   return true;
 }
 
-// 同じブラウザで進行中の別の実行（chrome.storage.session の activeRun）。開始から
+// 同じブラウザで進行中の別の実行（chrome.storage.session の activeRun）。最後の更新から
 // 1 時間を超えた記録は、結果を保存できずに残ったものとみなして無視する
 const ACTIVE_RUN_TTL_MS = 60 * 60 * 1000;
 
@@ -234,6 +235,17 @@ async function otherActiveRun(id) {
 async function releaseActiveRun(id) {
   const { activeRun } = await chrome.storage.session.get("activeRun");
   if (activeRun && activeRun.run_id === id) await chrome.storage.session.remove("activeRun");
+}
+
+async function refreshActiveRun() {
+  try {
+    const { activeRun } = await chrome.storage.session.get("activeRun");
+    if (activeRun?.run_id === runId) {
+      await chrome.storage.session.set({ activeRun: { ...activeRun, started_at: Date.now() } });
+    }
+  } catch (e) {
+    log("activeRun not updated");
+  }
 }
 
 // ---- タブ内で実行する関数（直列化されて渡るので外側の変数を参照しない） ----
@@ -670,6 +682,15 @@ async function navigate(tabId, url) {
   await sleep(wait);
 }
 
+async function replaceWorkTab(tabId) {
+  seenOrgs.delete(tabId);
+  seenBillingOrgs.delete(tabId);
+  await chrome.tabs.remove(tabId).catch(() => {});
+  const tab = await chrome.tabs.create({ url: "about:blank", active: true });
+  log("  work tab replaced");
+  return tab.id;
+}
+
 // ボタンや選択肢を押す前の短い待ち。タブ内でボタンを探して押す処理を呼ぶ手前に置く
 // （探してから押すまでの間は空けない）
 async function pauseBeforeClick() {
@@ -712,9 +733,14 @@ async function openPage(tabId, url) {
   await ensureApp(tabId, url);
 }
 
-// ダウンロード 1 件の完了を待つ。page から始まるダウンロードは、待ち始めてから最初に
-// 作られた 1 件を採る。拡張機能が自分で始めたものは返却された既知の ID だけを待つ
-function trackDownload(timeoutMs, knownId = null) {
+function matchesDownloadSource(item, { source, since }, startTime) {
+  return typeof item.url === "string" && item.url.startsWith(source) && startTime >= since;
+}
+
+// ダウンロード 1 件の完了を待つ。領収書は待ち始めてから最初に作られた 1 件を採る。
+// CSV は先に始まっていたものを除き、最初に届いた 1 件が条件に合うことを確かめる。
+// 拡張機能が自分で始めたものは返却された既知の ID だけを待つ。
+function trackDownload(timeoutMs, knownId = null, condition = null) {
   let id = knownId;
   let done = false;
   let resolveFn;
@@ -746,6 +772,15 @@ function trackDownload(timeoutMs, knownId = null) {
   };
   const onCreated = (item) => {
     if (id === null) {
+      if (condition) {
+        const startTime = typeof item.startTime === "string" ? Date.parse(item.startTime) : NaN;
+        if (startTime < condition.since) return;
+        if (!matchesDownloadSource(item, condition, startTime)) {
+          const reason = "unexpected download source";
+          finish(rejectFn, downloadError(reason, reason));
+          return;
+        }
+      }
       id = item.id;
       check();
     }
@@ -780,11 +815,12 @@ function expectOk(outcome, what) {
 
 // routing を置いてからページのダウンロードを一度だけ起こし、保存されたファイル名を返す。
 async function exportWith(prefix, trigger) {
-  await chrome.storage.session.set({ routing: { prefix } });
+  const condition = { source: CSV_DOWNLOAD_SOURCE, since: Date.now() };
+  await chrome.storage.session.set({ routing: { prefix, ...condition } });
   let tracker;
   let failed = false;
   try {
-    tracker = trackDownload(WAIT.download);
+    tracker = trackDownload(WAIT.download, null, condition);
     await trigger();
     const item = await tracker.promise;
     return { filename: basename(item.filename) };
@@ -837,6 +873,7 @@ async function saveJson(name, data) {
 }
 
 async function saveProgress() {
+  await refreshActiveRun();
   try {
     await saveJson("progress.json", {
       run_id: runId,
@@ -1085,6 +1122,7 @@ async function collectSpaceReceipts(tabId, org, from, to) {
     const result = aborted ? receiptFailure({ date: row.date }, "not processed")
       : await collectReceipt(tabId, org.uuid, row, prefix, received, receipts);
     receipts.push(result);
+    if (!aborted) await refreshActiveRun();
     if (RECEIPT_ABORT_REASONS.has(result.reason)) aborted = true;
   }
   return { dir, ok: true, rows: rows.length, matched: matched.length, receipts };
@@ -1176,6 +1214,7 @@ async function runReceipts(spec, tabId) {
     } else {
       log(`[${org.dir}] failed ${result.reason}`);
     }
+    await refreshActiveRun();
     try {
       await saveJson("progress.json", { ...record, status: "running", updated_at: new Date().toISOString() });
     } catch (e) {
@@ -1195,42 +1234,44 @@ async function runReceipts(spec, tabId) {
 async function runExport(spec, tabId) {
   const total = spec.orgs.reduce((n, org) => n + org.kinds.length, 0);
   const head = `${runId}（${MODE_TEXT[runMode]}）`;
-  let skipReason;
+  let codeRetryAllowed = true;
   for (const org of spec.orgs) {
     const kinds = KINDS.filter((kind) => org.kinds.includes(kind));
-    if (!skipReason) {
-      setStatus(`${head}: ${org.dir} の組織に切り替えています`);
-      try {
-        await switchOrg(tabId, org);
-        log(`[${org.dir}] organization switched`);
-      } catch (e) {
-        // 切替を確かめられない組織は丸ごと飛ばす（別の組織のデータを保存しないため）
-        const reason = errorText(e);
-        log(`[${org.dir}] skipped: ${reason}`);
-        for (const kind of kinds) results.push({ dir: org.dir, kind, ok: false, reason });
-        await saveProgress();
-        continue;
-      }
+    setStatus(`${head}: ${org.dir} の組織に切り替えています`);
+    try {
+      await switchOrg(tabId, org);
+      log(`[${org.dir}] organization switched`);
+    } catch (e) {
+      // 切替を確かめられない組織は丸ごと飛ばす（別の組織のデータを保存しないため）
+      const reason = errorText(e);
+      log(`[${org.dir}] skipped: ${reason}`);
+      for (const kind of kinds) results.push({ dir: org.dir, kind, ok: false, reason });
+      await saveProgress();
+      continue;
     }
     for (const kind of kinds) {
-      if (skipReason) {
-        results.push({ dir: org.dir, kind, ok: false, reason: skipReason });
-        log(`[${org.dir}] ${kind}: skipped ${skipReason}`);
-      } else {
-        setStatus(`${head}: ${org.dir} ${kind}（${results.length + 1}/${total}）`);
+      setStatus(`${head}: ${org.dir} ${kind}（${results.length + 1}/${total}）`);
+      let retried = false;
+      for (;;) {
         try {
           const saved = await EXPORTERS[kind](tabId, org);
           results.push({ dir: org.dir, kind, ok: true, ...saved });
           log(`[${org.dir}] ${kind}: ok ${saved.filename}`);
         } catch (e) {
+          if (e?.downloadReason === "download did not start") {
+            tabId = await replaceWorkTab(tabId);
+            if (retried) codeRetryAllowed = false;
+            if (kind === "code" && codeRetryAllowed) {
+              log(`[${org.dir}] code: download did not start; retrying in a new tab`);
+              retried = true;
+              continue;
+            }
+          }
           const reason = errorText(e);
           results.push({ dir: org.dir, kind, ok: false, reason });
           log(`[${org.dir}] ${kind}: failed ${reason}`);
-          // 遅れて始まった Code のダウンロードを後続の取得で拾わない。
-          if (kind === "code" && e?.downloadReason === "download did not start") {
-            skipReason = "not processed after Claude Code download did not start";
-          }
         }
+        break;
       }
       await saveProgress();
     }

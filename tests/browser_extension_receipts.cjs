@@ -189,6 +189,7 @@ function makeHarness({
   receipt = ({ url, download }) => pageAt(url, node("body", {}, button(receiptText, { onClick: download }))),
   orgRequests = () => null, moveInvoice = () => ({}), inject = () => undefined,
   openingBilling = () => undefined, jsonFailure = () => false, createError = false,
+  refreshFailure = false,
 } = {}) {
   const time = clock();
   const nav = event(), requests = event(), created = event(), changed = event(), determine = event();
@@ -205,6 +206,7 @@ function makeHarness({
     },
     async set(values) {
       calls.storage.push([name, "set", structuredClone(values)]);
+      if (refreshFailure && values.activeRun && stored.activeRun) throw error();
       Object.assign(stored, structuredClone(values));
     },
     async remove(key) {
@@ -227,7 +229,10 @@ function makeHarness({
     const id = ++seq;
     const number = Number(new URL(url).pathname.split("SYNTHETIC").at(-1));
     const original = options.name ?? filename(number);
-    const suggestion = await suggested({ url, filename: original });
+    const csv = session.routing.source ? {
+      url: "blob:" + origin + "/synthetic", startTime: new time.globals.Date().toISOString(),
+    } : null;
+    const suggestion = await suggested({ url, ...csv, filename: original });
     calls.routing.push(structuredClone(suggestion));
     const details = {
       id, state: "in_progress", fileSize: options.size ?? 100 + number,
@@ -235,7 +240,7 @@ function makeHarness({
     };
     items.set(id, details);
     if (options.mode === "search-error") downloadErrors.add(id);
-    created.emit({ id });
+    created.emit({ id, ...csv });
     if (options.mode === "no-finish") return;
     time.add(() => {
       details.state = options.mode === "interrupted" ? "interrupted" : "complete";
@@ -727,6 +732,59 @@ async function normalRuns() {
       assert.deepEqual(calls.storage.filter(([, op, key]) => op === "remove" && key === "routing"),
         Array.from({ length: 3 }, () => ["session", "remove", "routing"]));
       assertNoMarkers(calls);
+    });
+  }
+}
+
+async function activeRunRefresh() {
+  await scene("active-run-receipt-updates", async () => {
+    const calls = await execute({
+      space: ({org}) => billingPage(org === orgs[0].uuid
+        ? [row(nov, invoice(1)), row(nov, invoice(2))] : normalNext),
+    });
+    const writes = calls.storage.filter(([, op]) => op === "set").map(([, , value]) => value);
+    const times = writes.filter(({activeRun}) => activeRun).map(({activeRun}) => activeRun.started_at);
+    assert.equal(times.length, 6, "最初の登録1件、行の処理3件、スペースの途中経過2件");
+    assert(times[0] < times[1] && times[1] < times[2] && times[3] < times[4]);
+    assert.deepEqual(calls.progress.map(({updated_at}) => Date.parse(updated_at)), [times[3], times[5]]);
+    const routingIndices = writes.flatMap((value, index) => value.routing ? [index] : []);
+    assert.equal(writes[routingIndices[1] - 1].activeRun.started_at, times[1], "2件目を押す前に更新");
+    assertNoMarkers(calls);
+  });
+  await scene("active-run-receipt-update-fails", async () => {
+    const calls = await execute({input: singleOrg, refreshFailure: true});
+    assert.deepEqual(calls.final.orgs[0].receipts, [succeededRow(1)]);
+    assert.equal(calls.progress.length, 1);
+    assert.equal((calls.log.match(/activeRun not updated/g) ?? []).length, 2);
+    assertNoMarkers(calls);
+  });
+  for (const path of ["row", "space"]) {
+    await scene("active-run-receipt-ttl-" + path, async () => {
+      const time = clock();
+      const t0 = time.globals.Date.now();
+      let activeRun = {run_id: runId, started_at: t0};
+      const writes = [];
+      const context = vm.createContext({
+        ...time.globals, runId, logLines: [], log: () => {}, setStatus: () => {},
+        RECEIPTS_ACTION: "receipts", RECEIPTS_DIR: "receipts", RECEIPT_ABORT_REASONS: new Set(),
+        collectInvoiceRows: async () => path === "row" ? [{date: "2026-11-18"}] : [],
+        confirmBillingOrg: () => {}, collectReceipt: async () => succeededRow(1),
+        sessionRecord: async () => ({}), saveJson: async (name) => writes.push(name),
+        chrome: {storage: {session: {
+          get: async () => ({activeRun}), set: async (data) => { activeRun = data.activeRun; },
+        }}},
+      });
+      vm.runInContext([run.match(/^const ACTIVE_RUN_TTL_MS = [^\n]*;$/m)[0],
+        ...["refreshActiveRun", "otherActiveRun", "collectSpaceReceipts", "runReceipts"].map(pageFunction),
+      ].join("\n"), context);
+      const wait = (ms) => time.finish(new Promise((resolve) => time.add(resolve, ms)));
+      await wait(50 * 60000);
+      if (path === "row") await context.collectSpaceReceipts(202, orgs[0], spec.from, spec.to);
+      else await context.runReceipts(singleOrg, 202);
+      assert.equal(activeRun.started_at, t0 + 50 * 60000);
+      assert.deepEqual(writes, path === "row" ? [] : ["progress.json", "session.json", "manifest.json"]);
+      await wait(20 * 60000);
+      assert.equal(await context.otherActiveRun("other"), runId);
     });
   }
 }
@@ -1364,6 +1422,7 @@ async function records() {
   await anyPathAndLegacyRuns();
   await specs();
   await normalRuns();
+  await activeRunRefresh();
   await pagination();
   await tableFailures();
   await tableDates();

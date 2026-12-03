@@ -41,7 +41,9 @@ def extracted_source() -> tuple[str, dict]:
         "WAIT": r"^const WAIT = \{.*?^\};$",
         **{name: rf"^const {name} = [^\n]*;$" for name in ("sleep", "basename", "errorText")},
     }
-    for name in ("trackDownload", "downloadError", "exportWith", "saveJson"):
+    for name in (
+        "matchesDownloadSource", "trackDownload", "downloadError", "exportWith", "saveJson",
+    ):
         patterns[name] = rf"^(?:async )?function {name}\([^\n]*\) \{{.*?^\}}$"
     chunks = {}
     for name, pattern in patterns.items():
@@ -56,6 +58,10 @@ def extracted_source() -> tuple[str, dict]:
     }
 
 
+def production_source(source: str, origin: str) -> str:
+    return f"const CSV_DOWNLOAD_SOURCE = {json.dumps(origin + '/')};\n\n{source}"
+
+
 def prepare(port: int, other_port: int) -> Path:
     if port == other_port or not all(1024 <= p <= 65535 for p in (port, other_port)):
         raise ValueError("異なる2つのポート（1024〜65535）を指定してください")
@@ -68,7 +74,7 @@ def prepare(port: int, other_port: int) -> Path:
               "otherOrigin": f"http://127.0.0.1:{other_port}", "sources": hashes}
     write_json(root / "probe.json", config)
     extension = root / "extension"
-    write(extension / "production.js", source)
+    write(extension / "production.js", production_source(source, config["origin"]))
     (extension / "background.js").write_bytes((EXTENSION / "background.js").read_bytes())
     write(extension / "probe.js", (REPO / "scripts/download_probe.js").read_text(encoding="utf-8"))
     write(extension / "config.js", "const PROBE_CONFIG = " + json.dumps(config) + ";\n")
@@ -242,7 +248,8 @@ def self_check(root: Path) -> None:
     config = read_config(root)
     source, hashes = extracted_source()
     assert config["sources"] == hashes, "準備後に元ソースが変わっています"
-    assert (root / "extension/production.js").read_text(encoding="utf-8") == source
+    expected = production_source(source, config["origin"])
+    assert (root / "extension/production.js").read_text(encoding="utf-8") == expected
     assert (root / "extension/background.js").read_bytes() == (EXTENSION / "background.js").read_bytes()
     columns = load_config(PACKAGE_CONFIG_PATH)["columns"]
     work = Path(mkdtemp(prefix="cli-", dir=root / "results"))
