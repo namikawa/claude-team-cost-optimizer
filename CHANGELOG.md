@@ -1,6 +1,6 @@
 # 変更履歴
 
-## [未リリース]
+## [1.8.0] - 2026-12-04
 
 ### 追加
 
@@ -8,13 +8,13 @@
 
 ### 変更
 
+- `collect --source claude --finish-setup` が、領収書のページからの自動ダウンロードの許可も書くようになった（前から使っているプロファイルで領収書を取得するには 1 回やり直す）
+- `collect --source claude --login` は、ブラウザに開く実行ページの「ログインし直す」を押したときだけ、セッションの Cookie を消してログイン画面を開くようにした（押すまでは何も消さない）
 - `collect --source claude` で Claude Code の CSV のエクスポートを押し直さないようにした。120秒以内にダウンロードの開始を確認できなければ、作業用のタブを開き直して1回だけ取り直す（取り直しても始まらなかった後は、その実行のほかの組織では取り直さない）
 - `collect --source claude` で、CSV として受け取るのを、claude.ai のページが作り、その種別の取得を始めた後に始まったダウンロードに限るようにした。取得を始めた後に最初に始まったダウンロードが claude.ai のページのものでないときは、それを受け取らずに、その種別を失敗にする
 - claude.ai の CSV と領収書の取得・`--check-login`・`--list-orgs` で、作業用のタブの中の処理が180秒返らないときに、待ち続けずに先へ進むようにした（CSV の取得のボタンの操作や画面の読み取りでは、その種別を `page did not respond` の失敗にし、作業用のタブを開き直す）
-- `collect --source claude --login` は、ブラウザに開く実行ページの「ログインし直す」を押したときだけ、セッションの Cookie を消してログイン画面を開くようにした（押すまでは何も消さない）
 - CSV の取得・組織一覧・ログインの確認は、ページを読む前やボタンを押す前に、開いているページが想定と一致することを確かめるようにした（違うページでは読み取りも操作もせず、CSV の取得の操作がこの確認で止まった場合は、その種別の失敗理由を `unexpected page` とする）
 - 同梱の拡張機能が操作できるページに、領収書の取得で使う請求書の領収書のページ（`invoice.stripe.com`）を足した（権限は、次に専用プロファイルの Chrome を起動したときに有効になる）
-- `collect --source claude --finish-setup` が、領収書のページからの自動ダウンロードの許可も書くようになった（前から使っているプロファイルで領収書を取得するには 1 回やり直す）
 
 ### 修正
 
@@ -337,6 +337,7 @@
 - ワークスペースとプログラムの分離（`uv tool install` と `init` / `init-org`）
 - macOS / Windows / Linux で動作確認済み
 
+[1.8.0]: https://github.com/namikawa/claude-team-cost-optimizer/releases/tag/v1.8.0
 [1.7.2]: https://github.com/namikawa/claude-team-cost-optimizer/releases/tag/v1.7.2
 [1.7.1]: https://github.com/namikawa/claude-team-cost-optimizer/releases/tag/v1.7.1
 [1.7.0]: https://github.com/namikawa/claude-team-cost-optimizer/releases/tag/v1.7.0
