@@ -13,6 +13,74 @@ def test_normalize_header():
     assert ingest.normalize_header("  Total_Net-Spend  USD ") == "total net spend usd"
 
 
+def test_read_csv_accepts_header_without_data_rows(tmp_path: Path):
+    """ヘッダしかない CSV は列名つきの空の DataFrame として読める。"""
+    path = tmp_path / "sample.csv"
+    path.write_text("email,department,team\n", encoding="utf-8")
+
+    df = ingest.read_csv(path)
+
+    assert df.empty
+    assert list(df.columns) == ["email", "department", "team"]
+
+
+def test_read_csv_rejects_trailing_commas_in_all_data_rows(tmp_path: Path):
+    """全データ行の末尾に余分なカンマがあればファイル名を含むエラーを返す。"""
+    path = tmp_path / "sample.csv"
+    path.write_text(
+        "email,department,team\n"
+        "a@example.com,架空推進3部,Nebula-AI,\n"
+        "b@example.com,架空推進3部,Nebula-AI,\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="列の対応を決められません") as excinfo:
+        ingest.read_csv(path)
+    assert path.name in str(excinfo.value)
+
+
+def test_read_csv_rejects_extra_field_only_in_first_data_row(tmp_path: Path):
+    """ヘッダより列が多いのが最初のデータ行だけでも列ずれを拒む。"""
+    path = tmp_path / "sample.csv"
+    path.write_text(
+        "email,department,team\n"
+        "a@example.com,架空推進3部,Nebula-AI,確認済み\n"
+        "b@example.com,架空推進3部,Nebula-AI\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="列の対応を決められません"):
+        ingest.read_csv(path)
+
+
+def test_read_csv_rejects_extra_field_after_cp932_fallback(tmp_path: Path):
+    """cp932 で読み直した CSV でも列ずれを拒む。"""
+    path = tmp_path / "sample.csv"
+    path.write_text(
+        "メールアドレス,部署,チーム\n"
+        "a@example.com,架空推進3部,Nebula-AI,確認済み\n",
+        encoding="cp932",
+    )
+
+    with pytest.raises(ValueError, match="列の対応を決められません"):
+        ingest.read_csv(path)
+
+
+@pytest.mark.parametrize(("first", "second"), [(0, 1), (5, 3)])
+def test_read_csv_rejects_extra_fields_with_integer_first_column(tmp_path: Path, first, second):
+    """先頭の列が整数の等差の並びでも列ずれを拒む。"""
+    path = tmp_path / "sample.csv"
+    path.write_text(
+        "Lines with CC,Email\n"
+        f"{first},a@example.com,\n"
+        f"{second},b@example.com,\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="列の対応を決められません"):
+        ingest.read_csv(path)
+
+
 def test_discover_months_and_load_spend(cfg, make_input):
     input_dir = make_input({
         "2026-05": [spend_row("a@x.jp", 10.0)],
@@ -35,6 +103,19 @@ def test_discover_months_and_load_spend(cfg, make_input):
     assert df["account_uuid"].iloc[0] == "uuid-x"
     assert df["gross_spend"].iloc[0] == pytest.approx(20.0)
     assert df["month"].iloc[0] == "2026-06"
+
+
+def test_load_spend_rejects_trailing_commas_in_data_rows(cfg, make_input):
+    """支出レポートの各データ行に余分なカンマがあれば列ずれエラーで止まる。"""
+    input_dir = make_input({
+        "2026-06": [spend_row("a@example.com", 10.0), spend_row("b@example.com", 20.0)],
+    })
+    path = input_dir / "spend" / "spend_2026-06.csv"
+    header, *rows = path.read_text(encoding="utf-8").splitlines()
+    path.write_text(header + "\n" + "".join(f"{row},\n" for row in rows), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="列の対応を決められません"):
+        ingest.load_spend(input_dir, "2026-06", cfg)
 
 
 def test_load_spend_maps_current_optional_columns(cfg, tmp_path: Path):
@@ -424,6 +505,14 @@ def _write_code(input_dir: Path, header: str, rows: list[str]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(header + "\n" + "\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     return path
+
+
+def test_load_code_analytics_file_rejects_extra_fields_with_loc_first(cfg, tmp_path: Path):
+    """LoC が先頭の code-analytics でも余分なカンマによる列ずれを拒む。"""
+    path = _write_code(tmp_path, "Lines accepted,User", ["0,a@example.com,", "1,b@example.com,"])
+
+    with pytest.raises(ValueError, match="列の対応を決められません"):
+        ingest.load_code_analytics_file(path, cfg)
 
 
 @pytest.mark.parametrize("header", ["User,Lines this Month", "User,Lines accepted"])

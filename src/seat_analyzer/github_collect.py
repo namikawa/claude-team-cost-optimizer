@@ -351,18 +351,8 @@ def _read_table(path: Path, cfg: dict) -> tuple[pd.DataFrame, list[str]]:
     _reject_ambiguous_headers(path, headers, aliases)
     # 書かれた字句のまま受ける（既定では "None" が読み取りの時点で欠損へ変わり、
     # 「なし」と同じ意味の記入と空欄を区別できなくなる）
-    df = ingest.read_csv(path, dtype=str, keep_default_na=False)
-    # 全データ行がヘッダより1列多い表では、読み込みが先頭の列を暗黙の行ラベルにする。
-    # 残りの列が1つずつずれ、login の位置に来たメモも email の位置に来た login も字句
-    # としては通るため、ずれた対応がそのまま採用されてしまう。取り違えに直結するので、
-    # 正常な読み取りなら（データ行が無くても）必ず付く RangeIndex でなければ中止する。
-    # 見ているのは行ラベルの型だが、報告するのは入力の不正なので ValueError にする
-    # （種類を変えると CLI のメッセージと終了コードが変わる）。
-    if not isinstance(df.index, pd.RangeIndex):
-        raise ValueError(  # noqa: TRY004
-            f"{path.name}: ヘッダの列数よりデータ行の列数が多いため、列の対応を"
-            "決められません（ヘッダとデータ行の列数を揃えてください）"
-        )
+    # ヘッダより列の多いデータ行による列ずれは ingest.read_csv が止める。
+    df = ingest.read_csv(path, keep_default_na=False)
     return ingest.map_columns(
         df,
         aliases,

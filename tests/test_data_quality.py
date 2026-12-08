@@ -239,6 +239,22 @@ def test_members_info_unreadable_is_issue_without_absolute_path(cfg, make_input)
     assert str(org_input) not in issues[0].message
 
 
+def test_members_info_column_shift_is_unreadable_without_absolute_path(cfg, make_input):
+    """members-info の列ずれを絶対パスを含まない読み取りエラー1件として報告する。"""
+    root = make_input({"2026-06": [spend_row("a@example.com", 10.0)]},
+                      members=["a@example.com,Premium"], org="org-x")
+    org_input = root / "org-x"
+    (org_input / "members-info.csv").write_text(
+        "email,department,team\na@example.com,架空推進3部,Nebula-AI,確認済み\n",
+        encoding="utf-8", newline="\n",
+    )
+    issues = members_info_issues(org_input, "2026-06", cfg, "org-x", [org_input])
+    assert len(issues) == 1 and issues[0].code == IssueCode.MEMBERS_INFO_UNREADABLE
+    assert issues[0].severity == Severity.ERROR
+    assert "列の対応を決められません" in issues[0].message
+    assert str(org_input) not in issues[0].message
+
+
 def test_severity_has_only_error_and_warning():
     members = Severity.__members__
     assert list(members) == ["ERROR", "WARNING"]

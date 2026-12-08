@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
-from seat_analyzer import analyze as analyze_mod
+import pytest
+
+from seat_analyzer import analyze as analyze_mod, ingest
 from seat_analyzer.analyze import analyze, preview
 from seat_analyzer.report import write_details, write_markdown
 from seat_analyzer.report.format import _group_summary_rows
@@ -171,6 +173,23 @@ def test_load_members_info_none_when_absent(make_input, cfg):
         members=["a@example.com,Standard"],
     )
     assert analyze_mod.ingest.load_members_info(input_dir, cfg) is None
+
+
+@pytest.mark.parametrize(
+    ("load", "relative_path"),
+    [(ingest.load_members_info, "."), (ingest.load_members_info_file, "members-info.csv")],
+    ids=["directory", "file"],
+)
+def test_members_info_loaders_reject_trailing_commas(tmp_path, cfg, load, relative_path):
+    """members-info のどちらの読み込みでもデータ行末尾の余分なカンマを拒む。"""
+    _write_info(
+        tmp_path, None,
+        "email,部署,チーム\n"
+        "a@example.com,架空推進3部,Nebula-AI,\n",
+    )
+
+    with pytest.raises(ValueError, match="列の対応を決められません"):
+        load(tmp_path / relative_path, cfg)
 
 
 def test_github_id_column_does_not_change_v1(make_input, cfg):

@@ -570,7 +570,7 @@ def _read_table(
     ID の先頭ゼロと数値の表記をそのまま保つため文字列で読み、値の解釈はセル単位の
     パーサに任せる。任意列は欠損時に NA で補い、「任意カラムなし」の警告は出さない。
     """
-    df = ingest.read_csv(path, dtype=str)
+    df = ingest.read_csv(path)
     _reject_overlapping_aliases(section, cfg["columns"][section])
     _reject_ambiguous_headers(path, _raw_header(path), cfg["columns"][section])
     return ingest.map_columns(

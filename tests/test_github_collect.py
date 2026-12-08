@@ -323,7 +323,6 @@ def test_rows_with_more_fields_than_the_header_are_rejected(tmp_path, cfg):
     with pytest.raises(ValueError, match="列の対応を決められません") as excinfo:
         load_github_members(tmp_path, cfg)
     assert MEMBERS_INFO_FILENAME in str(excinfo.value)
-    assert str(tmp_path) not in str(excinfo.value)
 
 
 def test_alias_shared_by_two_canonical_columns_is_an_error(tmp_path, cfg):

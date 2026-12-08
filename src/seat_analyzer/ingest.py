@@ -725,19 +725,39 @@ def validate_org_names(orgs: list[str]) -> None:
     check_org_name_collisions(orgs)
 
 
-def read_csv(path: Path, *, dtype=None, keep_default_na: bool = True) -> pd.DataFrame:
+def read_csv(path: Path, *, keep_default_na: bool = True) -> pd.DataFrame:
     # utf-8-sig は BOM 無しの UTF-8 も読めるため、utf-8-sig と cp932 の2種で足りる。
     # keep_default_na=False は、書かれた字句そのものを見る読み手のための指定
     # （既定では "None" や "NA" のような語が読み取りの時点で欠損へ変わり、空欄と
     # 区別できなくなる）
+    # 常に文字列で読み、数値への変換など値の解釈は呼び出し側で明示的に行う
+    # （code-analytics の数値列は _to_numeric で変換する）。数値として読ませると、
+    # 暗黙の行ラベルになった列が整数の等差の並びのとき pandas が RangeIndex にまとめ、
+    # 列ずれの検査をすり抜ける。
     for encoding in ("utf-8-sig", "cp932"):
         try:
-            return pd.read_csv(
-                path, encoding=encoding, dtype=dtype, keep_default_na=keep_default_na
+            df = pd.read_csv(
+                path, encoding=encoding, dtype=str, keep_default_na=keep_default_na
             )
         except UnicodeDecodeError:
             continue
-    raise ValueError(f"{path}: 文字コードを判別できません（utf-8 / cp932 を試行）")
+        break
+    else:
+        raise ValueError(f"{path}: 文字コードを判別できません（utf-8 / cp932 を試行）")
+
+    # データ行の1行目がヘッダより列を多く持つと、多い列の数だけ先頭の列が暗黙の行ラベルに
+    # なり、その数だけ残りの列の対応がずれる（2行目以降だけ列が多い場合は ParserError で
+    # 止まる）。email の位置に来た部署名や login の位置に来たメモも字句としては通るため、
+    # ずれた値がそのまま採用されてしまう。正常な読み取りなら（データ行が無くても）必ず付く
+    # RangeIndex でなければ中止する。
+    # 見ているのは行ラベルの型だが、報告するのは入力の不正なので ValueError にする
+    # （種類を変えると CLI のメッセージと終了コードが変わる）。
+    if not isinstance(df.index, pd.RangeIndex):
+        raise ValueError(  # noqa: TRY004
+            f"{path}: ヘッダの列数よりデータ行の列数が多いため、列の対応を"
+            "決められません（ヘッダとデータ行の列数を揃えてください）"
+        )
+    return df
 
 
 def _to_numeric(df: pd.DataFrame, cols: list[str]) -> None:
@@ -760,7 +780,7 @@ def _read_spend_df(path: Path, month: str, cfg: dict) -> tuple[pd.DataFrame, lis
     """1つのスペンド CSV を読み、カラム正規化・数値化・email 正規化を施す。"""
     # IDの先頭ゼロや、欠損混在時の ".0" 付与を防ぐため、Spendはまず文字列で読む。
     # 数値列は正準化後に _to_numeric で明示的に変換する。
-    raw = read_csv(path, dtype=str)
+    raw = read_csv(path)
     df, warnings = map_columns(
         raw,
         cfg["columns"]["spend"],
@@ -973,7 +993,7 @@ def _read_members_df(
     あることそのものが判断材料になる、Identity 解決へ渡す形。
     """
     # 数値形式IDの先頭ゼロを保持するため、Membersはまず文字列で読む。
-    df = read_csv(path, dtype=str)
+    df = read_csv(path)
     df, warnings = map_columns(
         df,
         cfg["columns"]["members"],
@@ -1172,7 +1192,7 @@ def load_members_info(input_dir: Path, cfg: dict, month: str | None = None) -> L
     path, warnings = members_info_path(Path(input_dir), month)
     if path is None:
         return None
-    df = read_csv(path, dtype=str)
+    df = read_csv(path)
     # department/team/role/note/credit_limit_usd が無い場合の「任意カラムなし」警告は捨てる
     df, _ = map_columns(
         df,
@@ -1203,7 +1223,7 @@ def load_members_info_file(path: Path, cfg: dict) -> pd.DataFrame:
     email と credit_limit_usd（無ければ全 NaN）だけを正規化して返す。
     読み取りは load_members_info と同じく文字列で行う（上限列の字句を保つため）。
     """
-    df = read_csv(Path(path), dtype=str)
+    df = read_csv(Path(path))
     df, _ = map_columns(
         df,
         cfg["columns"]["members_info"],
