@@ -52,11 +52,11 @@
 
 ## 6. P2候補: 管理画面の Cowork の利用状況の取得の要否
 
-- 状態: 実施要否の検討待ち
+- 状態: 見送り（2026-12-17）
 - 対象: [claude_export.py](../src/seat_analyzer/claude_export.py)、[browser_extension/](../src/seat_analyzer/browser_extension/)、[ingest.py](../src/seat_analyzer/ingest.py)
 - 根拠と未確認点: Claude Code を使わない利用者が多い組織では、Cowork が主な利用先になる。spend の CSV からは Cowork の需要（費用）が product 別に分かるが、Claude Code analytics の LoC に当たる活動の指標は取得していない。管理画面に Cowork の利用状況の表示や CSV のエクスポートがあるか、どの指標が得られるかは未確認。
 - 最初の検討・検証: 管理画面で Cowork の利用状況として得られる項目とエクスポートの有無を確かめ、spend の product 別需要だけでは足りない点があるかを整理する。取得する場合は、`collect --source claude` の取得対象に加える形と、手入力の CSV の形を比較する。
-- 採否判断時に残す結論: 取得の実施または見送りと理由。実施する場合は取得する指標と最小範囲を定め、取得できない月や項目の欠けを分析が許容することを受入条件に含める。
+- 結論: 見送り。[使用状況分析のヘルプ](https://support.claude.com/en/articles/12883420)では、管理画面の Analytics > Cowork は組織全体の値（1 日あたりのセッション数・セッションが 1 回以上ある人の割合・日次・週次・月次の利用者数）だけで、人ごとの内訳とエクスポートの記載が無い。人ごとの分析（Member analytics）と Analytics API は Team プランでは使えない。シートの判定に要る人ごとの Cowork の需要は、支出レポートの product 別の明細ですでに取れている。人ごとの活動を見るなら、Team プランでも使える Cowork の OpenTelemetry が候補になる。Analytics > Cowork に人ごとの表示かエクスポートが加わったら見直す。
 
 ## 7. P1候補: 領収書の取得が途中で長く止まる件
 
