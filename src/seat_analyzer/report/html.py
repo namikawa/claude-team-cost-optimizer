@@ -897,6 +897,8 @@ def _workspace_view(result: AnalysisResult, users, *, label: str | None = None,
     for u in bar_users:
         rank = ranks.get(u["email"])
         u["rank_fmt"] = "—" if rank is None else f"#{rank}"
+        # 棒の金額も表と同じ書式（$100 以上は整数・桁区切り）で出す
+        u["api_cost_fmt"] = _fmt_compact(u["api_cost_usd"])
     dists = distributions(users, result.product_usage)
     summary = result.summary
     return {

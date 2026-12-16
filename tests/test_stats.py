@@ -269,6 +269,21 @@ def test_rank_uses_the_same_population_as_the_distribution(cfg, make_input, tmp_
     assert demand.n == 2 and demand.maximum == 300.0
 
 
+def test_bar_amount_uses_the_table_format(cfg, make_input, tmp_path):
+    """需要の棒の金額は表と同じ書式（$100 以上は整数・桁区切り、未満はセント）。"""
+    input_dir = make_input(
+        {"2026-06": [spend_row("big@x.jp", 1234.56, net=0.0),
+                     spend_row("small@x.jp", 12.5, net=0.0)]},
+        members=["big@x.jp,Premium", "small@x.jp,Standard"],
+    )
+    result = analyze(input_dir, "2026-06", cfg, org="org-a")
+    write_html(result, tmp_path / "dashboard.html")
+    html = (tmp_path / "dashboard.html").read_text(encoding="utf-8")
+
+    assert '<div class="val">$1,235</div>' in html
+    assert '<div class="val">$12.50</div>' in html
+
+
 def test_no_guide_lines_when_every_user_is_idle(cfg, make_input, tmp_path):
     """母集団の需要が全員ゼロならガイド線を引かない（$0 の線が2本重なるため）。
 
