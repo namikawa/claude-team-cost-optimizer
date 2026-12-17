@@ -121,8 +121,9 @@ seat-analyzer --version
 - `reports/summary/adoption-report-YYYYMM-<組織名>.html` — 開発責任者向けの活用の時系列レポート
 
 活用の3ファイルは `adoption.enabled: true` の正式分析で、分析した組織ごとに出力します。
-利用率は主製品（既定では Claude Code）が対象です。横断サマリと活用資料は組織の担当者への
-共有物から外し、`reports/summary/` はフォルダごと共有しないでください。
+利用率は、主製品（既定では Claude Code）を使った人と、どれかの製品を使った人の 2 つの
+割合を並べます。横断サマリと活用資料は組織の担当者への共有物から外し、`reports/summary/`
+はフォルダごと共有しないでください。
 
 速報モード（`--preview`）は `preview-YYYYMM-<組織名>.md` と
 `preview-dashboard-YYYYMM-<組織名>.html` を出します。

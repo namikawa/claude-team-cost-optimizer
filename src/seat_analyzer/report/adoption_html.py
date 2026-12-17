@@ -154,6 +154,7 @@ COLUMNS: dict[str, ColumnTraits] = {
     "seat_holders": ColumnTraits(""),
     "code_users": ColumnTraits(_SPEND),
     "code_users_3m": ColumnTraits(_SPEND, span=3),
+    "any_product_users": ColumnTraits(_SPEND),
     "code_demand_usd": ColumnTraits(_SPEND),
     "code_demand_median_usd": ColumnTraits(_SPEND),
     "loc_median_of_users": ColumnTraits(_SPEND),
@@ -273,9 +274,11 @@ def _percent(value: float) -> str:
 
 METRICS = (
     Metric("holders", "シートを持つ人", ("seat_holders",), lambda v: f"{v:.0f} 人", _COUNT),
-    Metric("share", "使った人の割合", ("code_users", "seat_holders"),
+    Metric("share", "Claude Code を使った人の割合", ("code_users", "seat_holders"),
            lambda v: f"{v:.0%}", _SHARE, overview=True),
-    Metric("share3", "3 か月続けて使った人の割合", ("code_users_3m", "seat_holders"),
+    Metric("share_any", "どれかの製品を使った人の割合", ("any_product_users", "seat_holders"),
+           _percent, _SHARE, overview=True),
+    Metric("share3", "3 か月続けて Claude Code を使った人の割合", ("code_users_3m", "seat_holders"),
            lambda v: f"{v:.0%}", _SHARE),
     Metric("demand_pp", "需要 / 人（USD）", ("code_demand_usd", "seat_holders"),
            lambda v: f"${v:,.0f}", _RATIO, overview=True),

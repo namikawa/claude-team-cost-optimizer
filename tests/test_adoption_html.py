@@ -126,6 +126,7 @@ def _group(**changes) -> GroupMonth:
         otel_interactive_decisions_asked=None, otel_custom_subagent_users=None,
         otel_skill_users=None, otel_mcp_users=None, otel_custom_command_users=None,
     )
+    changes.setdefault("any_product_users", changes.get("code_users", base.code_users))
     return dataclasses.replace(base, **changes)
 
 
@@ -175,6 +176,109 @@ def _write(tmp_path: Path, people, teams, org: str = "org-z") -> bytes:
 
 
 # ---------------------------------------------------------------- 値と変化
+
+
+def test_metric_rows_and_overview_columns_follow_design_order(tmp_path):
+    """組織・チーム・部署の数値の表は15行で、各一覧は名前と8指標の列を持つ。"""
+    org = _org(THREE)
+    teams = org + [
+        dataclasses.replace(row, scope=scope, name=name) for row in org
+        for scope, name in ((GroupScope.TEAM, "Orion-Team"), (GroupScope.DEPARTMENT, "架空開発部"))
+    ]
+    view = _report_view([], teams, "org-z")
+    tables = [view["org_table"], *(section["cards"][0]["table"] for section in view["sections"])]
+    assert len(tables) == 3
+    for table in tables:
+        assert [row["label"] for row in table["rows"]] == [
+            "シートを持つ人", "Claude Code を使った人の割合", "どれかの製品を使った人の割合",
+            "3 か月続けて Claude Code を使った人の割合", "需要 / 人（USD）",
+            "需要の中央値（USD）", "加えた行（中央値）", "GitHub の対象", "うち成果が見えない人",
+            "マージ行 / 人", "PR / 人", "PR の大きさ（追加行の中央値）", "リードタイム 中央値（時間）",
+            "リードタイム 遅い 1 割（時間）", "費用 / マージ行（USD）",
+        ]
+    for section in view["sections"]:
+        assert section["overview"]["labels"] == [
+            "Claude Code を使った人の割合", "どれかの製品を使った人の割合",
+            "需要 / 人（USD）", "加えた行（中央値）", "マージ行 / 人", "PR / 人",
+            "リードタイム 中央値（時間）", "費用 / マージ行（USD）",
+        ]
+    html = _write(tmp_path, [], teams).decode("utf-8")
+    headers = re.findall(r'<table class="ov"><thead>(.*?)</thead>', html)
+    assert [header.count("<th>") for header in headers] == [9, 9]
+
+
+@pytest.mark.parametrize(("spend_complete", "mark", "code_delta", "any_delta"), [
+    pytest.param(True, "", "+0 pt", "+25 pt", id="complete"),
+    pytest.param(False, "＊", "—", "—", id="partial"),
+])
+def test_product_shares_read_separate_counts(spend_complete, mark, code_delta, any_delta):
+    """組織とチームの利用率は別の人数から出し、支出が途中なら最新の一覧に印を付ける。"""
+    org = [
+        _group(
+            month=month, seat_holders=4, code_users=1, code_users_3m=1,
+            any_product_users=count, spend_complete=month != LATEST or spend_complete,
+        )
+        for month, count in zip(THREE, (2, 2, 3), strict=True)
+    ]
+    teams = org + [
+        dataclasses.replace(row, scope=GroupScope.TEAM, name="Orion-Team") for row in org
+    ]
+    view = _report_view([], teams, "org-z")
+    section = view["sections"][0]
+    labels = ("Claude Code を使った人の割合", "どれかの製品を使った人の割合")
+    for table in (view["org_table"], section["cards"][0]["table"]):
+        code, any_product = (_row_of(table, label) for label in labels)
+        assert (code["cells"][-1], code["delta"]) == ("25%", code_delta)
+        assert (any_product["cells"][-1], any_product["delta"]) == ("75%", any_delta)
+
+    overview = section["overview"]
+    code_index, any_index = (overview["labels"].index(label) for label in labels)
+    assert [row["name"] for row in overview["rows"]] == ["組織全体", "Orion-Team"]
+    for row in overview["rows"]:
+        code, any_product = row["cells"][code_index], row["cells"][any_index]
+        assert (code["value"], code["delta"]) == (f"25%{mark}", code_delta)
+        assert (any_product["value"], any_product["delta"]) == (f"75%{mark}", any_delta)
+
+
+@pytest.mark.parametrize(("code_users", "any_product_users", "expected"), [
+    pytest.param(1, None, [("25%", "+0 pt"), ("—", "—")], id="any-product-missing"),
+    pytest.param(None, 3, [("—", "—"), ("75%", "+25 pt")], id="primary-missing"),
+])
+def test_product_shares_handle_missing_counts_independently(
+    code_users, any_product_users, expected,
+):
+    """片方の人数だけが空欄なら、その利用率の値と変化だけを「—」にする。"""
+    org = _org(THREE[:2], seat_holders=4, code_users=1, code_users_3m=1, any_product_users=2)
+    org.append(_group(
+        seat_holders=4, code_users=code_users, code_users_3m=code_users,
+        any_product_users=any_product_users, loc_median_of_users=None,
+    ))
+    teams = org + [
+        dataclasses.replace(row, scope=GroupScope.TEAM, name="Orion-Team") for row in org
+    ]
+    view = _report_view([], teams, "org-z")
+    section = view["sections"][0]
+    labels = ("Claude Code を使った人の割合", "どれかの製品を使った人の割合")
+    for table in (view["org_table"], section["cards"][0]["table"]):
+        rows = [_row_of(table, label) for label in labels]
+        assert [(row["cells"][-1], row["delta"]) for row in rows] == expected
+    overview = section["overview"]
+    indices = [overview["labels"].index(label) for label in labels]
+    for row in overview["rows"]:
+        cells = [row["cells"][i] for i in indices]
+        assert [(cell["value"], cell["delta"]) for cell in cells] == expected
+
+
+def test_any_product_share_distinguishes_zero_users_from_zero_holders():
+    """使った人が0人なら0%、シートを持つ人も0人なら「—」にする。"""
+    seated = _no_github_group(
+        month=THREE[1], seat_holders=4, code_users=0, code_users_3m=0,
+        any_product_users=0, loc_median_of_users=None, code_demand_usd=0.0,
+        code_demand_median_usd=0.0,
+    )
+    empty = dataclasses.replace(seated, month=LATEST, seat_holders=0, code_demand_median_usd=None)
+    view = _report_view([], [seated, empty], "org-z")
+    assert _row_of(view["org_table"], "どれかの製品を使った人の割合")["cells"] == ["0%", "—"]
 
 
 def test_values_are_computed_from_the_csv_text():
@@ -297,7 +401,7 @@ def test_partial_spend_month_marks_and_blanks_spend_changes(tmp_path):
     assert [head["mark"] for head in table["heads"]] == ["", "", "＊"]
     assert _row_of(table, "シートを持つ人")["delta"] == "+1"
     assert _row_of(table, "GitHub の対象")["delta"] == "+1"
-    assert _row_of(table, "使った人の割合")["delta"] == "—"
+    assert _row_of(table, "Claude Code を使った人の割合")["delta"] == "—"
     assert _row_of(table, "需要 / 人（USD）")["delta"] == "—"
     assert _row_of(table, "PR / 人")["delta"] != "—"
     assert _row_of(table, "費用 / マージ行（USD）")["delta"] == "—"
@@ -317,7 +421,7 @@ def test_partial_github_month_marks_and_blanks_github_changes():
     view = _report_view([_person()], teams, "org-z")
     table = view["org_table"]
     assert [head["mark"] for head in table["heads"]] == ["", "", "†"]
-    assert _row_of(table, "使った人の割合")["delta"] == "+0 pt"
+    assert _row_of(table, "Claude Code を使った人の割合")["delta"] == "+0 pt"
     assert _row_of(table, "需要 / 人（USD）")["delta"] == "+0%"
     assert _row_of(table, "GitHub の対象")["delta"] == "+0"
     assert _row_of(table, "PR / 人")["delta"] == "—"
@@ -334,12 +438,12 @@ def test_no_partial_month_has_no_mark_note(tmp_path):
 
 
 def test_share3_is_partial_when_two_months_before_is_partial():
-    """2か月前が＊の月なら、3か月続けて使った人の割合の変化だけが値なしになる。"""
+    """2か月前が＊の月なら、3か月続けて Claude Code を使った人の割合の変化だけが値なしになる。"""
     teams = [_group(month=m, spend_complete=m != "2026-04") for m in SIX]
     table = _report_view([], teams, "org-z")["org_table"]
-    share3 = _row_of(table, "3 か月続けて使った人の割合")
+    share3 = _row_of(table, "3 か月続けて Claude Code を使った人の割合")
     assert (share3["delta"], share3["trend3"]) == ("—", "—")
-    assert _row_of(table, "使った人の割合")["delta"] == "+0 pt"
+    assert _row_of(table, "Claude Code を使った人の割合")["delta"] == "+0 pt"
     assert _row_of(table, "需要 / 人（USD）")["delta"] == "+0%"
     # 印は＊の月の見出しにだけ付く
     assert [head["mark"] for head in table["heads"]] == ["", "", "", "＊", "", ""]
@@ -384,9 +488,14 @@ def test_without_github_there_are_no_github_metrics(tmp_path):
     assert [item["title"] for item in view["charts"]] == [
         "Claude Code を使った人", "Claude Code の需要", "Claude Code が加えた行（中央値）"]
     assert [row["label"] for row in view["org_table"]["rows"]] == [
-        metric.label for metric in METRICS if not metric.github and not metric.otel]
+        "シートを持つ人", "Claude Code を使った人の割合", "どれかの製品を使った人の割合",
+        "3 か月続けて Claude Code を使った人の割合", "需要 / 人（USD）",
+        "需要の中央値（USD）", "加えた行（中央値）",
+    ]
     assert view["sections"][0]["overview"]["labels"] == [
-        "使った人の割合", "需要 / 人（USD）", "加えた行（中央値）"]
+        "Claude Code を使った人の割合", "どれかの製品を使った人の割合",
+        "需要 / 人（USD）", "加えた行（中央値）",
+    ]
     assert [block["title"] for block in view["people"]["blocks"]] == [
         "Claude Code の需要（USD）", "Claude Code が加えた行"]
     assert view["scatter"] is None
@@ -623,12 +732,13 @@ def test_wrong_row_types_and_missing_organization_rows():
 
 
 def test_metric_definitions_match_the_design_table():
-    """14指標の変化の種類・一覧・途中の値になる条件は設計書 §27.8 の表のとおり。"""
+    """15指標の変化の種類・一覧・途中の値になる条件は設計書 §27.8 の表のとおり。"""
     metrics = [metric for metric in METRICS if not metric.otel]
     table = {metric.key: (metric.kind, metric.overview, metric.partial) for metric in metrics}
     assert table == {
         "holders": (_COUNT, False, ""),
         "share": (_SHARE, True, "s"),
+        "share_any": (_SHARE, True, "s"),
         "share3": (_SHARE, False, "s"),
         "demand_pp": (_RATIO, True, "s"),
         "demand_median": (_RATIO, False, "s"),
@@ -716,15 +826,15 @@ def test_otel_rows_follow_github_and_format_values(tmp_path):
     assert len(tables) == 3
     for table in tables:
         rows = table["rows"]
-        assert rows[13]["label"] == "費用 / マージ行（USD）"
-        assert tuple(row["label"] for row in rows[14:]) == OTEL_LABELS
-        assert [row["sep"] for row in rows[14:]] == [True] + [False] * 10
-        assert [row["cells"][-1] for row in rows[14:]] == [
+        assert rows[14]["label"] == "費用 / マージ行（USD）"
+        assert tuple(row["label"] for row in rows[15:]) == OTEL_LABELS
+        assert [row["sep"] for row in rows[15:]] == [True] + [False] * 10
+        assert [row["cells"][-1] for row in rows[15:]] == [
             "30 人", "4 人", "19.5 日", "1,086", "8.8", "0.3%", "43%", "57%", "80%", "73%", "53%",
         ]
-        assert [row["cells"][1] for row in rows[14:]] == ["—"] * 11
-        assert rows[14]["cells"][0] == "25 人"
-        assert rows[16]["cells"][0] == "20 日"
+        assert [row["cells"][1] for row in rows[15:]] == ["—"] * 11
+        assert rows[15]["cells"][0] == "25 人"
+        assert rows[17]["cells"][0] == "20 日"
     html = _write(tmp_path, [], teams).decode("utf-8")
     assert html.count(f'<tr class="sep"><td class="m">{OTEL_LABELS[0]}</td>') == 3
     assert 'class="note">OpenTelemetry の行。' in html
@@ -802,18 +912,46 @@ def test_without_otel_there_are_no_otel_rows_charts_or_about(tmp_path):
     assert 'class="note">OpenTelemetry の行。' not in html
 
 
+def test_about_explains_product_shares_without_repeating_them_in_otel(tmp_path):
+    """指標の読み方の冒頭に利用率をまとめ、OpenTelemetry の段落では繰り返さない。"""
+    html = _write(tmp_path, [], _org(THREE)).decode("utf-8")
+    assert (
+        '<h2 id="about">指標の読み方</h2><p class="note">'
+        "Claude Code を使った人の割合＝シートを持つ人のうち、その月に Claude Code を使った人。"
+        "どれかの製品を使った人の割合＝シートを持つ人のうち、その月に Claude Code・Chat・Cowork など、"
+        "支出レポートに出るどれかの製品を使った人（Claude Code も含み、併用しても 1 人。上の割合と足さない）。"
+        "3 か月続けて Claude Code を使った人の割合＝その月を含む 3 か月とも Claude Code を使った人。"
+        "使った人は、支出レポートで、対象の製品のリクエスト数の合計が 0 より多い人です。"
+        "合計が分からない人がいる月は、その割合を「—」にします。"
+        "需要 / 人＝Claude Code の需要（API 換算）÷ シートを持つ人。"
+        "需要の中央値＝真ん中の人の需要（需要 / 人との差が大きいほど、一部の人に偏っている）。"
+        "加えた行（中央値）＝Claude Code が加えた行の、Claude Code を使った人の中央値。"
+        "「Claude Code を使った人」と「Claude Code の需要」の「Claude Code」は、"
+        "設定の主製品（product_policy.primary）を指します。各人の加えた行は、"
+        "主製品の設定によらず Claude Code analytics の値です。"
+    ) in html
+
+    otel_html = _write(tmp_path, [], [_otel_group(month=month) for month in THREE]).decode("utf-8")
+    assert "補助の呼び出しを除きます。量の比" in otel_html
+    assert "（上の「使った人の割合」は" not in otel_html
+    for report in (html, otel_html):
+        assert '<td class="m">使った人の割合</td>' not in report
+        assert "3 か月続けて使った人の割合" not in report
+
+
 def test_otel_without_github_shows_otel_rows_and_charts_even_without_cache(tmp_path):
     """GitHub がなくても、設定済みなら全月が空欄でも区切り付きの行・図・読み方を出す。"""
     teams = [_no_github_group(month=m, otel_data=OtelData.NO_CACHE) for m in THREE]
     view = _report_view([], teams, "org-z")
     rows = view["org_table"]["rows"]
-    assert [row["label"] for row in rows[:6]] == [
-        "シートを持つ人", "使った人の割合", "3 か月続けて使った人の割合", "需要 / 人（USD）",
+    assert [row["label"] for row in rows[:7]] == [
+        "シートを持つ人", "Claude Code を使った人の割合", "どれかの製品を使った人の割合",
+        "3 か月続けて Claude Code を使った人の割合", "需要 / 人（USD）",
         "需要の中央値（USD）", "加えた行（中央値）",
     ]
-    assert tuple(row["label"] for row in rows[6:]) == OTEL_LABELS
-    assert rows[6]["sep"]
-    assert all(row["cells"] == ["—"] * 3 for row in rows[6:])
+    assert tuple(row["label"] for row in rows[7:]) == OTEL_LABELS
+    assert rows[7]["sep"]
+    assert all(row["cells"] == ["—"] * 3 for row in rows[7:])
     assert [item["title"] for item in view["charts"]] == [
         "Claude Code を使った人", "Claude Code の需要", "Claude Code が加えた行（中央値）",
         *(title for title, _ in OTEL_CHARTS),
