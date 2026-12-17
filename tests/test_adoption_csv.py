@@ -35,6 +35,7 @@ def _row(**changes) -> PersonMonth:
         email="bea@x.jp", month=MONTH, seat="standard+premium", department="架空開発部",
         team="架空チーム", role="エンジニア", spend_complete=True,
         total_demand_usd=123.456, code_demand_usd=100.0, code_requests=12.0,
+        total_requests=12.0,
         loc_with_cc=345, github_id=GithubId.LOGIN, github_data=GithubData.OK,
         github_cache_complete=False, merged_pr_count=4, lead_time_median_hours=2.25,
         commit_count=6, lines_added_capped=300, large_commits=1,
@@ -50,7 +51,7 @@ def _blank(**changes) -> PersonMonth:
         github_id=None, github_data=GithubData.NOT_CONFIGURED, github_cache_complete=None,
         merged_pr_count=None, lead_time_median_hours=None, commit_count=None,
         lines_added_capped=None, large_commits=None, code_demand_usd=None,
-        code_requests=None, loc_with_cc=None, **changes,
+        code_requests=None, total_requests=None, loc_with_cc=None, **changes,
     )
 
 
@@ -80,7 +81,7 @@ def test_columns_follow_the_design_order(tmp_path):
         "otel_data", "otel_coverage", "otel_active_days", "otel_prompts",
         "otel_custom_command_prompts", "otel_requests", "otel_subagent_requests",
         "otel_custom_subagent_requests", "otel_skill_requests", "otel_interactive_decisions",
-        "otel_interactive_decisions_asked", "otel_mcp_decisions",
+        "otel_interactive_decisions_asked", "otel_mcp_decisions", "total_requests",
     )
 
 
@@ -101,6 +102,7 @@ def test_cells_use_the_shared_formats(tmp_path):
         "otel_subagent_requests": "", "otel_custom_subagent_requests": "",
         "otel_skill_requests": "", "otel_interactive_decisions": "",
         "otel_interactive_decisions_asked": "", "otel_mcp_decisions": "",
+        "total_requests": "12",
     }
 
 
@@ -110,9 +112,15 @@ def test_none_is_blank(tmp_path):
     for name in ("code_demand_usd", "code_requests", "loc_with_cc", "github_id",
                  "github_cache_complete", "merged_pr_count", "lead_time_median_hours",
                  "commit_count", "lines_added_capped", "large_commits",
-                 "cost_per_merged_line_usd"):
+                 "cost_per_merged_line_usd", "total_requests"):
         assert row[name] == "", name
     assert row["github_data"] == "not_configured"
+
+
+def test_total_requests_keep_fractional_counts(tmp_path):
+    """全製品のリクエスト数に端数があれば丸めずに書く。"""
+    row, = _read(_write(tmp_path, [_row(total_requests=12.345)]))
+    assert row["total_requests"] == "12.345"
 
 
 def test_input_text_is_escaped_but_numbers_are_not(tmp_path):
@@ -170,7 +178,8 @@ def _team(**changes) -> GroupMonth:
     base = GroupMonth(
         scope=GroupScope.DEPARTMENT, name="架空開発部", month=MONTH, spend_complete=True,
         github_data=GithubData.OK, github_cache_complete=False, seat_holders=5,
-        code_users=4, code_users_3m=3, code_demand_usd=1234.567, code_demand_median_usd=12.345,
+        code_users=4, code_users_3m=3, any_product_users=None,
+        code_demand_usd=1234.567, code_demand_median_usd=12.345,
         loc_median_of_users=101.5, github_people=3, merged_pr_count=7,
         pr_additions_median=42.25, lead_time_median_hours=2.25, lead_time_p90_hours=10.0,
         lines_added_capped=300, code_demand_usd_of_github_people=100.0,
@@ -189,6 +198,7 @@ def _team_blank(**changes) -> GroupMonth:
     return _team(**{
         "scope": GroupScope.ORGANIZATION, "name": "", "github_data": GithubData.NOT_CONFIGURED,
         "github_cache_complete": None, "code_users": None, "code_users_3m": None,
+        "any_product_users": None,
         "code_demand_usd": None, "code_demand_median_usd": None, "loc_median_of_users": None,
         "github_people": None, "merged_pr_count": None, "pr_additions_median": None,
         "lead_time_median_hours": None, "lead_time_p90_hours": None,
@@ -218,13 +228,13 @@ def test_team_columns_follow_the_design_order(tmp_path):
         "otel_prompts_median", "otel_prompts", "otel_requests", "otel_subagent_requests",
         "otel_interactive_decisions", "otel_interactive_decisions_asked",
         "otel_custom_subagent_users", "otel_skill_users", "otel_mcp_users",
-        "otel_custom_command_users",
+        "otel_custom_command_users", "any_product_users",
     )
 
 
 def test_team_cells_use_the_shared_formats(tmp_path):
     """金額2桁・人数と件数は整数・行数の中央値と時間は1桁・比率4桁・真偽値・語彙の値。"""
-    row = _read(_write_teams(tmp_path, [_team()]))[0]
+    row = _read(_write_teams(tmp_path, [_team(any_product_users=5)]))[0]
     assert row == {
         "scope": "department", "name": "架空開発部", "month": MONTH,
         "spend_complete": "True", "github_data": "ok", "github_cache_complete": "False",
@@ -240,6 +250,7 @@ def test_team_cells_use_the_shared_formats(tmp_path):
         "otel_requests": "", "otel_subagent_requests": "", "otel_interactive_decisions": "",
         "otel_interactive_decisions_asked": "", "otel_custom_subagent_users": "",
         "otel_skill_users": "", "otel_mcp_users": "", "otel_custom_command_users": "",
+        "any_product_users": "5",
     }
 
 
@@ -250,7 +261,8 @@ def test_team_none_is_blank(tmp_path):
                  "code_demand_usd", "code_demand_median_usd", "loc_median_of_users",
                  "github_people", "merged_pr_count", "pr_additions_median",
                  "lead_time_median_hours", "lead_time_p90_hours", "lines_added_capped",
-                 "code_demand_usd_of_github_people", "cost_per_merged_line_usd"):
+                 "code_demand_usd_of_github_people", "cost_per_merged_line_usd",
+                 "any_product_users"):
         assert row[name] == "", name
     assert (row["scope"], row["github_data"], row["seat_holders"]) == (
         "organization", "not_configured", "5")

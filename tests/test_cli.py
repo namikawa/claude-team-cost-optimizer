@@ -5483,6 +5483,9 @@ def test_adoption_of_a_nested_org_has_one_row_per_person(make_input, tmp_path):
     june = [(r["email"], r["seat"], r["total_demand_usd"]) for r in rows
             if r["month"] == "2026-06"]
     assert june == [("a@x.jp", "premium+premium", "30.00"), ("b@x.jp", "premium", "0.00")]
+    assert {r["email"]: r["total_requests"] for r in rows if r["month"] == "2026-06"} == {
+        "a@x.jp": "20", "b@x.jp": "0",
+    }
 
 
 def test_adoption_skips_a_past_month_that_cannot_be_analyzed(make_input, tmp_path, capsys):
@@ -5664,6 +5667,27 @@ def test_adoption_teams_of_a_nested_org_counts_a_person_once(make_input, tmp_pat
     team = _teams_org(tmp_path / "reports", org="org-x")
     assert (team["seat_holders"], team["code_users"], team["code_demand_usd"]) == (
         "2", "1", "30.00")
+    assert team["any_product_users"] == "1"
+
+
+def test_adoption_of_a_nested_org_blanks_total_when_a_workspace_count_is_missing(
+    make_input, tmp_path,
+):
+    """別の workspace で回数が正でも、回数に欠けがあれば全製品の回数と人数は空欄。"""
+    input_dir, config = _nested_ready(make_input, tmp_path)
+    chat = spend_row("a@x.jp", 5.0, product="Chat").split(",")
+    chat[SPEND_HEADER.split(",").index("Request Count")] = ""
+    make_input({"2026-06": [spend_row("a@x.jp", 20.0), ",".join(chat)]},
+               org="org-x", workspace="second")
+    with open(config, "a", encoding="utf-8", newline="\n") as stream:
+        stream.write("adoption:\n  enabled: true\n")
+    assert _analyze_nested(config, input_dir, tmp_path, "--month", "2026-06") == 0
+    out = tmp_path / "reports"
+    people = _summary_rows(_adoption_path(out, org="org-x"))
+    person = next(r for r in people if (r["email"], r["month"]) == ("a@x.jp", "2026-06"))
+    assert (person["code_requests"], person["total_requests"]) == ("20", "")
+    team = _teams_org(out, org="org-x")
+    assert (team["code_users"], team["any_product_users"]) == ("1", "")
 
 
 def test_adoption_teams_skips_a_past_month_that_cannot_be_analyzed(
@@ -5810,12 +5834,17 @@ def test_outside_org_cli_columns_streaks_and_threshold(make_input, tmp_path):
     assert all(r["outside_org"] == r["outside_org_months"] == ""
                for r in rows if r["email"] == "ben@x.jp")
     assert _teams_org(out)["outside_org_people"] == "1"
-    assert [name for name in rows[0] if not name.startswith("otel_")][-2:] == [
+    people_columns = [
+        name for name in rows[0] if name != "total_requests" and not name.startswith("otel_")
+    ]
+    assert people_columns[-2:] == [
         "outside_org", "outside_org_months",
     ]
-    assert [name for name in _teams_org(out) if not name.startswith("otel_")][-1] == (
-        "outside_org_people"
-    )
+    team_columns = [
+        name for name in _teams_org(out)
+        if name != "any_product_users" and not name.startswith("otel_")
+    ]
+    assert team_columns[-1] == "outside_org_people"
     assert 'class="c z fl"' in _report_path(out).read_text(encoding="utf-8")
     config_path = Path(config)
     config_path.write_text(

@@ -483,9 +483,9 @@ PR の作成者が対象者ならその人へ帰属させるため、別の人�
 
 ## adoption-people の列（人 × 月の表）
 
-開発責任者向けの CSV。主製品（既定では Claude Code）の需要・リクエスト数、Claude Code が
-加えた行、GitHub の PR とコミットの参考値、OpenTelemetry から数えた使い方を、1人の1か月を
-1行にして並べる。人ごとの値は月ごとの変化を読むための参考値。
+開発責任者向けの CSV。全製品と主製品（既定では Claude Code）の需要・リクエスト数、
+Claude Code が加えた行、GitHub の PR とコミットの参考値、OpenTelemetry から数えた使い方を、
+1人の1か月を1行にして並べる。人ごとの値は月ごとの変化を読むための参考値。
 
 既定では書かない。`config.yaml` に次を書くと、正式分析のたびに、分析した組織ごとに
 `reports/summary/adoption-people-<YYYYMM>-<組織名>.csv` を書く（1組織だけの実行でも書く）。
@@ -536,7 +536,7 @@ dashboard・recommendations・usage-summary・preview・preview-dashboard と、
 - `spend_complete` — その月の spend が全月データか（True / False）。複数スペースの組織では、
   分析した全スペースが全月のときだけ True
 - `total_demand_usd` — 全 product の需要（API 換算・USD）
-- `code_demand_usd` / `code_requests` — Claude Code の需要とリクエスト数
+- `code_demand_usd` / `code_requests` — 主製品（既定では Claude Code）の需要とリクエスト数
 - `loc_with_cc` — Claude Code が加えた行（code-analytics）
 - `github_id` — GitHub ID の対応表（members-info の `GitHub ID` 列）でのその人の状態。
   `login`（login を記入）・`none`（`なし` と記入＝対象の Organization で開発しない人）・
@@ -571,11 +571,13 @@ dashboard・recommendations・usage-summary・preview・preview-dashboard と、
 - `otel_interactive_decisions` / `otel_interactive_decisions_asked` — 端末の対話で編集・コマンド・
   MCP の実行を許可・却下した判断の件数と、そのうち確認の画面で人が答えた件数
 - `otel_mcp_decisions` — MCP の実行を許可・却下した判断の件数（端末の種類を問わない）
+- `total_requests` — 全 product（主製品を含む）のリクエスト数。複数スペースの組織では
+  アカウントの和。明細のどれかで回数が欠けていれば空欄
 
 需要とリクエスト数は usage-summary の同名の列と、GitHub の列は github-summary の同名の列と
 同じ値・同じ書式で書く。`loc_with_cc` は report・details の LoC と同じ値。その月の spend に
 行の無い人の需要とリクエスト数は 0、code-analytics に行の無い人の `loc_with_cc` は 0 にする。
-確定できない値（product の列が無い spend での Claude Code の需要など）と、LoC の列を持つ
+確定できない値（product の列が無い spend での主製品の需要など）と、LoC の列を持つ
 code-analytics がどのスペースにも無い月の `loc_with_cc` は空欄にする。
 
 GitHub の列（`merged_pr_count` から `large_commits` まで）は、`github_id` が `login` の人だけが
@@ -687,9 +689,9 @@ login は書かない。
   のはその月の集まりの人で、前の月の所属は問わない。前の月にシートを持たない人（前の月の
   行が無い人）は数えない。3か月のどれかが表に無い（入力に無い・分析できずに飛ばした）月は
   空欄
-- `code_demand_usd` — Claude Code の需要（API 換算・USD）の合計
-- `code_demand_median_usd` — シートを持つ人全員（使っていない人の 0 を含む）の Claude Code
-  の需要の中央値
+- `code_demand_usd` — 主製品の需要（API 換算・USD）の合計
+- `code_demand_median_usd` — シートを持つ人全員（使っていない人の 0 を含む）の主製品の
+  需要の中央値
 - `loc_median_of_users` — 主製品を使った人（`code_users` に数えた人）の、Claude Code
   が加えた行の中央値（小数1桁）
 - `github_people` — GitHub ID が `login` の人の数。GitHub 分析を有効にしていない組織は空欄
@@ -698,8 +700,7 @@ login は書かない。
 - `lead_time_median_hours` / `lead_time_p90_hours` — 同じ PR の lead time の中央値と P90
   （小数1桁）。中央値は短い PR が多いと動きにくいので、遅い側を P90 で並べる
 - `lines_added_capped` — login の人の、大きな変更を除いた追加行の合計
-- `code_demand_usd_of_github_people` — login の人の Claude Code の需要の合計（行数が 0 の人も
-  含める）
+- `code_demand_usd_of_github_people` — login の人の主製品の需要の合計（行数が 0 の人も含める）
 - `cost_per_merged_line_usd` — `code_demand_usd_of_github_people` ÷ `lines_added_capped`
   （小数4桁）。分母が 0 か、どちらかが空欄なら空欄
 - `outside_org_people` — GitHub ID が `login` の人のうち、`outside_org` が True の人の数。
@@ -717,6 +718,9 @@ login は書かない。
 - `otel_custom_subagent_users` / `otel_skill_users` / `otel_mcp_users` /
   `otel_custom_command_users` — 使い方が見える人のうち、自作のサブエージェントのリクエスト・
   スキルのリクエスト・MCP の判断・自作のコマンドの指示が、その月に1件以上ある人の数
+- `any_product_users` — その月にどれかの製品（支出レポートの全 product）を使った人
+  （人 × 月の表の `total_requests` が正の人）の数。集まりに `total_requests` が空欄の人が
+  1人でもいれば空欄
 
 合計と中央値は丸める前の値から出す（1人ずつ丸めて書いた人 × 月の表・usage-summary の値の
 和とは、末尾の桁が違うことがある）。lead time と PR の大きさは、人ごとの中央値を平均せず、
@@ -726,11 +730,12 @@ login は書かない。
 
 空欄になるのは次のとき。
 
-- Claude Code の需要や行数、GitHub の値は、材料になる人の値が1人でも空欄なら、その集まりの
-  その列は空欄にする（分からない値を 0 として数えない）。たとえば product の列が無い spend
-  の月は Claude Code の列が、LoC の列を持つ code-analytics が無い月は
+- 主製品の需要、Claude Code が加えた行、GitHub の値は、材料になる人の値が1人でも空欄なら、
+  その集まりのその列は空欄にする（分からない値を 0 として数えない）。たとえば product の列が
+  無い spend の月は主製品の列が、LoC の列を持つ code-analytics が無い月は
   `loc_median_of_users` が空欄になる。login の人の誰かの需要が空欄なら
   `code_demand_usd_of_github_people` と比率が空欄になる
+- `any_product_users` は、集まりに `total_requests` が空欄の人が1人でもいれば空欄
 - 中央値は、材料の人が 0 人なら空欄（使った人が 0 人の集まりの `loc_median_of_users` など）
 - GitHub の列は、人 × 月の表と同じ状態の月だけ値を持つ。PR の列（`merged_pr_count` から
   `lead_time_p90_hours` まで）は `github_data` が `no_commits`・`no_previous_month`・`ok` の
@@ -748,10 +753,10 @@ OpenTelemetry の人数と件数は、`otel_data` が `ok` の月だけ値を持
 その月の集まりの人のうち、次の3つをすべて満たす人。
 
 - 人 × 月の表の OpenTelemetry の件数の列に値がある（`otel_coverage` が `ok` か `not_judged`）
-- spend に Claude Code のリクエストがある（`code_requests` が 0 より大きい）
+- spend に主製品（既定では Claude Code）のリクエストがある（`code_requests` が 0 より大きい）
 - OpenTelemetry のリクエストが1件以上ある（`otel_requests` が 0 より大きい）
 
-`otel_coverage` が `low`・`missing`・`unknown` の人は、Claude Code の利用の有無を問わず、
+`otel_coverage` が `low`・`missing`・`unknown` の人は、主製品の利用の有無を問わず、
 網羅率で除いた人に数える。除いた人がいても、集まりの値は残りの人で出す。
 OpenTelemetry の件数の列に値がある人の `code_requests` が1人でも空欄なら、
 `otel_excluded_people` だけを書き、`otel_users` と残りの11列は空欄にする。使い方が

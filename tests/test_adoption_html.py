@@ -81,7 +81,8 @@ def _person(**changes) -> PersonMonth:
     base = PersonMonth(
         email=f"amy@{DOMAIN}", month=LATEST, seat="premium", department="架空開発部",
         team="Orion-Team", role="", spend_complete=True, total_demand_usd=10.0,
-        code_demand_usd=8.0, code_requests=3.0, loc_with_cc=50, github_id=GithubId.LOGIN,
+        code_demand_usd=8.0, code_requests=3.0, total_requests=3.0, loc_with_cc=50,
+        github_id=GithubId.LOGIN,
         github_data=GithubData.OK, github_cache_complete=True, merged_pr_count=2,
         lead_time_median_hours=1.5, commit_count=3, lines_added_capped=120, large_commits=0,
         outside_org=False, outside_org_months=0,
@@ -113,7 +114,8 @@ def _group(**changes) -> GroupMonth:
     base = GroupMonth(
         scope=GroupScope.ORGANIZATION, name="", month=LATEST, spend_complete=True,
         github_data=GithubData.OK, github_cache_complete=True, seat_holders=4, code_users=3,
-        code_users_3m=2, code_demand_usd=400.0, code_demand_median_usd=90.0,
+        code_users_3m=2, any_product_users=None,
+        code_demand_usd=400.0, code_demand_median_usd=90.0,
         loc_median_of_users=120.0, github_people=2, merged_pr_count=6,
         pr_additions_median=40.0, lead_time_median_hours=3.0, lead_time_p90_hours=9.0,
         lines_added_capped=800, code_demand_usd_of_github_people=200.0,

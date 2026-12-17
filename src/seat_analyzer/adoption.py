@@ -63,7 +63,7 @@ from .otel_metrics import OtelUsage
 SEAT_SEPARATOR = "+"
 
 # 需要・リクエスト数の列（product_usage.features の列名と同じ名前で持つ）
-_FEATURE_FIELDS = ("total_demand_usd", "code_demand_usd", "code_requests")
+_FEATURE_FIELDS = ("total_demand_usd", "code_demand_usd", "code_requests", "total_requests")
 
 # Claude Code が加えた行の列（users の列名と同じ）
 _LOC_COLUMN = "loc_with_cc"
@@ -398,9 +398,10 @@ class PersonMonth:
     role はその月の分析が採用した members-info の値で、欠損は空文字。
 
     spend_complete は分析した全 workspace の spend がその月の全月データか。
-    total_demand_usd・code_demand_usd・code_requests は全 product の需要・Claude Code の
-    需要とリクエスト数（アカウントの和）、loc_with_cc は Claude Code が加えた行（アカウントの
-    和）。確定できない値と、LoC の列を持つファイルがどの workspace にも無い月の LoC は None。
+    total_demand_usd・total_requests は全 product の需要とリクエスト数、code_demand_usd・
+    code_requests は主製品（既定では Claude Code）の需要とリクエスト数（いずれもアカウントの
+    和）。loc_with_cc は Claude Code が加えた行（アカウントの和）。確定できない値と、LoC の列を
+    持つファイルがどの workspace にも無い月の LoC は None。
 
     github_id は対応表でのその人の状態で、GitHub 分析の無い組織は None。github_data は
     その月の材料の状態、github_cache_complete はその月のキャッシュの収集が完了したか
@@ -434,6 +435,7 @@ class PersonMonth:
     total_demand_usd: float | None
     code_demand_usd: float | None
     code_requests: float | None
+    total_requests: float | None
     loc_with_cc: int | None
     github_id: GithubId | None
     github_data: GithubData
@@ -549,7 +551,7 @@ class PersonMonth:
 
     @property
     def cost_per_merged_line_usd(self) -> float | None:
-        """Claude Code の需要 ÷ 上限つきのマージ行（分母が0・どちらかが None なら None）。"""
+        """主製品の需要 ÷ 上限つきのマージ行（分母が0・どちらかが None なら None）。"""
         if self.code_demand_usd is None or not self.lines_added_capped:
             return None
         return self.code_demand_usd / self.lines_added_capped
@@ -940,11 +942,13 @@ class GroupMonth:
     scope は集まりの種別、name は部署・チームの名前（組織全体は空文字）、month は対象月。
     spend_complete・github_data・github_cache_complete はその月の値（人 × 月の表と同じ）。
 
-    seat_holders は集まりの人数（その月にシートを持つ人）、code_users はその月に Claude
-    Code のリクエストがあった人の数、code_users_3m はその月を含む暦で連続する3か月とも
-    使った人の数（その月の集まりの人で数える）。code_demand_usd は Claude Code の需要の
-    合計、code_demand_median_usd は集まりの全員（0 の人を含む）の需要の中央値、
-    loc_median_of_users は使った人の Claude Code が加えた行の中央値。
+    seat_holders は集まりの人数（その月にシートを持つ人）、code_users はその月に主製品
+    （既定では Claude Code）を使った人の数（code_requests が正の人）、code_users_3m は
+    その月を含む暦で連続する3か月とも主製品を使った人の数（その月の集まりの人で数える）。
+    any_product_users はどれかの製品を使った人の数（total_requests が正の人）。
+    code_demand_usd は主製品（既定では Claude Code）の需要の合計、code_demand_median_usd は
+    集まりの全員（0 の人を含む）の主製品の需要の中央値。loc_median_of_users は主製品を
+    使った人（code_requests > 0）の Claude Code が加えた行の中央値。
 
     github_people は GitHub ID が login の人の数（GitHub 分析の無い組織は None）。
     merged_pr_count は login の人の PR の件数の和、pr_additions_median は集まりの login の
@@ -983,6 +987,7 @@ class GroupMonth:
     seat_holders: int
     code_users: int | None
     code_users_3m: int | None
+    any_product_users: int | None
     code_demand_usd: float | None
     code_demand_median_usd: float | None
     loc_median_of_users: float | None
@@ -1031,8 +1036,8 @@ class GroupMonth:
         if self.github_cache_complete is not None:
             _check_flag("github_cache_complete", self.github_cache_complete)
         _check_count("seat_holders", self.seat_holders)
-        for name in ("code_users", "code_users_3m", "github_people", "merged_pr_count",
-                     "lines_added_capped", "outside_org_people"):
+        for name in ("code_users", "code_users_3m", "any_product_users", "github_people",
+                     "merged_pr_count", "lines_added_capped", "outside_org_people"):
             _check_optional_count(name, getattr(self, name))
         for name in ("code_demand_usd", "code_demand_median_usd",
                      "code_demand_usd_of_github_people"):
@@ -1103,6 +1108,11 @@ class GroupMonth:
             raise ValueError(
                 "code_users_3m は code_users 以下の値で、code_users が空欄なら空欄です: "
                 f"{self.code_users_3m} / {self.code_users!r}"
+            )
+        if self.any_product_users is not None and self.any_product_users > self.seat_holders:
+            raise ValueError(
+                f"any_product_users が seat_holders を超えています: "
+                f"{self.any_product_users} / {self.seat_holders}"
             )
         if self.seat_holders == 0 and self.code_demand_median_usd is not None:
             raise ValueError("シートを持つ人が0人の集まりは需要の中央値を持ちません")
@@ -1208,12 +1218,20 @@ def _median_or_none(values: list[float | int | None]) -> float | None:
     return float(statistics.median(values))
 
 
+def _request_users(people: tuple[PersonMonth, ...], name: str) -> list[PersonMonth] | None:
+    """指定したリクエスト数が正の人（1人でも回数が不明なら None）。"""
+    requests = [getattr(person, name) for person in people]
+    if any(value is None for value in requests):
+        return None
+    return [person for person, value in zip(people, requests, strict=True) if value > 0]
+
+
 def _code_users_3m(
     month: str,
     people: tuple[PersonMonth, ...],
     by_month: Mapping[str, Mapping[str, PersonMonth]],
 ) -> int | None:
-    """その月を含む暦で連続する3か月とも Claude Code を使った人の数。
+    """その月を含む暦で連続する3か月とも主製品を使った人の数。
 
     数えるのはその月の集まりの人（前の月の所属は問わない）。前の月に行が無い人（その月に
     シートを持たない）は数えない。3か月のどれかが材料に無いか、集まりの人の行がある月の
@@ -1282,14 +1300,10 @@ def _group_month(
     by_month: Mapping[str, Mapping[str, PersonMonth]],
 ) -> GroupMonth:
     """1つの集まりの1か月の行（列ごとの出し方は設計書 §27.5）。"""
-    requests = [person.code_requests for person in people]
-    code_users = (
-        None if any(value is None for value in requests)
-        else sum(1 for value in requests if value > 0)
-    )
-    users = [person for person in people if person.code_requests]
+    code_users = _request_users(people, "code_requests")
+    any_product_users = _request_users(people, "total_requests")
     loc_median = (
-        None if code_users is None else _median_or_none([u.loc_with_cc for u in users])
+        None if code_users is None else _median_or_none([u.loc_with_cc for u in code_users])
     )
     demands = [person.code_demand_usd for person in people]
 
@@ -1318,8 +1332,9 @@ def _group_month(
         github_data=state,
         github_cache_complete=material.github_cache_complete,
         seat_holders=len(people),
-        code_users=code_users,
+        code_users=None if code_users is None else len(code_users),
         code_users_3m=_code_users_3m(material.month, people, by_month),
+        any_product_users=None if any_product_users is None else len(any_product_users),
         code_demand_usd=_sum_or_none(demands),
         code_demand_median_usd=_median_or_none(demands),
         loc_median_of_users=loc_median,

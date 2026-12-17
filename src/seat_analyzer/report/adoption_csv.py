@@ -59,6 +59,7 @@ ADOPTION_PEOPLE_COLUMNS = (
     "otel_data",
     "otel_coverage",
     *_OTEL_USAGE_FIELDS,
+    "total_requests",
 )
 
 
@@ -101,6 +102,7 @@ _FORMATTERS = {
     "otel_data": _label,
     "otel_coverage": _label,
     **dict.fromkeys(_OTEL_USAGE_FIELDS, _whole),
+    "total_requests": _count,
 }
 
 
@@ -180,6 +182,7 @@ ADOPTION_TEAMS_COLUMNS = (
     "otel_skill_users",
     "otel_mcp_users",
     "otel_custom_command_users",
+    "any_product_users",
 )
 
 # チーム × 月の表の列ごとの書式。入力由来のテキスト（集まりの名前）には人 × 月の表の部署・
@@ -222,6 +225,7 @@ _TEAM_FORMATTERS = {
     "otel_skill_users": _whole,
     "otel_mcp_users": _whole,
     "otel_custom_command_users": _whole,
+    "any_product_users": _whole,
 }
 
 

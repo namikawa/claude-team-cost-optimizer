@@ -147,7 +147,7 @@ def test_demand_and_loc_match_the_features_and_users(make_input):
     ))
     for email in ("bea@x.jp", "cai@x.jp"):
         row = rows[email]
-        for name in ("total_demand_usd", "code_demand_usd", "code_requests"):
+        for name in ("total_demand_usd", "code_demand_usd", "code_requests", "total_requests"):
             assert getattr(row, name) == float(features.at[email, name])
         assert row.loc_with_cc == int(users.at[email, "loc_with_cc"])
     # 全 product の需要は Chat を含み、Claude Code の需要は含まない
@@ -161,6 +161,7 @@ def test_a_seat_holder_without_spend_has_zero_demand(make_input):
         otel=OTEL_NOT_CONFIGURED, outside_org_min_lines=1000,
     ))["dan@x.jp"]
     assert (row.total_demand_usd, row.code_demand_usd, row.code_requests) == (0.0, 0.0, 0.0)
+    assert row.total_requests == 0.0
 
 
 def test_spend_without_product_column_leaves_code_values_blank(make_input):
@@ -180,6 +181,7 @@ def test_spend_without_product_column_leaves_code_values_blank(make_input):
     assert row.total_demand_usd == pytest.approx(40.0)
     assert row.code_demand_usd is None
     assert row.code_requests is None
+    assert row.total_requests == 10.0
 
 
 def test_loc_is_none_without_code_analytics_and_zero_without_a_row(make_input):
@@ -401,7 +403,7 @@ def _row(**changes) -> PersonMonth:
     base = PersonMonth(
         email="bea@x.jp", month=MONTH, seat="premium", department="", team="", role="",
         spend_complete=True, total_demand_usd=50.0, code_demand_usd=40.0,
-        code_requests=10.0, loc_with_cc=None, github_id=GithubId.LOGIN,
+        code_requests=10.0, total_requests=10.0, loc_with_cc=None, github_id=GithubId.LOGIN,
         github_data=GithubData.OK, github_cache_complete=True, merged_pr_count=2,
         lead_time_median_hours=1.5, commit_count=3, lines_added_capped=20, large_commits=1,
         outside_org=None, outside_org_months=None,
@@ -477,7 +479,7 @@ def test_github_month_rejects_columns_its_state_does_not_write(state, changes):
 
 
 def test_github_month_and_rows_reject_wrong_types():
-    """型の誤りは TypeError（状態の文字列・真偽値でない完全性・数でない需要）。"""
+    """型の誤りは TypeError（状態の文字列・真偽値でない完全性・数でない需要と回数）。"""
     with pytest.raises(TypeError):
         GithubMonth(state="ok", members=_members(), metrics=_metrics(),
                     commits=_commits(), cache_complete=True)
@@ -488,6 +490,8 @@ def test_github_month_and_rows_reject_wrong_types():
         _row(spend_complete="True")
     with pytest.raises(TypeError):
         _row(total_demand_usd="40")
+    with pytest.raises(TypeError):
+        _row(total_requests="10")
     with pytest.raises(TypeError):
         _row(merged_pr_count=True)
     with pytest.raises(TypeError):
@@ -503,6 +507,7 @@ def test_github_month_and_rows_reject_wrong_types():
     {"email": ""},
     {"month": "2026-13"},
     {"total_demand_usd": float("nan")},
+    {"total_requests": float("nan")},
     {"loc_with_cc": -1},
     # login でない人・コミットを書かない状態に GitHub の値
     {"github_id": GithubId.UNSET},
@@ -584,6 +589,7 @@ _GROUP_COMMIT_COLUMNS = ("lines_added_capped", "code_demand_usd_of_github_people
 
 def _person(email: str, *, month: str = MONTH, department: str = "", team: str = "",
             requests: float | None = 1.0, demand: float | None = 10.0, loc: int | None = None,
+            total_requests: float | None = None, total_demand_usd: float = 50.0,
             github_id: GithubId = GithubId.LOGIN, state: GithubData = GithubData.OK,
             prs: int = 0, lines: int = 0) -> PersonMonth:
     """集まりの規則を見るための人 × 月の1行（状態に合わせて GitHub の列を埋める）。"""
@@ -593,8 +599,9 @@ def _person(email: str, *, month: str = MONTH, department: str = "", team: str =
     commit_on = gid is GithubId.LOGIN and state is GithubData.OK
     return PersonMonth(
         email=email, month=month, seat="premium", department=department, team=team, role="",
-        spend_complete=True, total_demand_usd=50.0, code_demand_usd=demand,
+        spend_complete=True, total_demand_usd=total_demand_usd, code_demand_usd=demand,
         code_requests=requests, loc_with_cc=loc, github_id=gid, github_data=state,
+        total_requests=requests if total_requests is None else total_requests,
         github_cache_complete=True if state in _CACHE_STATES else None,
         merged_pr_count=prs if pr_on else None,
         lead_time_median_hours=1.0 if pr_on and prs else None,
@@ -639,6 +646,77 @@ def _keyed(rows) -> dict[tuple[GroupScope, str, str], GroupMonth]:
 def _org(rows, month: str = MONTH) -> GroupMonth:
     """その月の組織全体の行。"""
     return _keyed(rows)[(GroupScope.ORGANIZATION, "", month)]
+
+
+def test_any_product_use_is_independent_of_primary_policy(make_input, tmp_path):
+    """主製品の指定を変えても、全製品のリクエスト数と使用人数は変わらない。"""
+    input_dir = make_input(
+        {MONTH: [
+            spend_row("a@x.jp", 10.0), spend_row("a@x.jp", 20.0, product="Chat"),
+            spend_row("b@x.jp", 30.0, product="Chat"),
+            spend_row("c@x.jp", 40.0, product="Cowork"),
+        ]},
+        members=["a@x.jp,Premium", "b@x.jp,Premium", "c@x.jp,Premium", "d@x.jp,Premium"],
+        org=ORG,
+    )
+    default = load_config(CONFIG)
+    config_path = tmp_path / "product-policy.yaml"
+    config_path.write_text(yaml.safe_dump({"product_policy": {
+        "primary": ["Claude Code", "Chat"],
+        "supplementary": [
+            name for name in default["product_policy"]["supplementary"] if name != "Chat"
+        ],
+    }}), encoding="utf-8", newline="\n")
+    for config, code_users in ((default, 1), (load_config(config_path), 2)):
+        material = month_inputs(
+            _analyze(input_dir, config), GITHUB_NOT_CONFIGURED,
+            otel=OTEL_NOT_CONFIGURED, outside_org_min_lines=1000,
+        )
+        org = _org(group_rows([material]))
+        assert org.any_product_users == 3
+        assert (org.seat_holders, org.code_users) == (4, code_users)
+        assert {row.email: row.total_requests for row in material.rows} == {
+            "a@x.jp": 20.0, "b@x.jp": 10.0, "c@x.jp": 10.0, "d@x.jp": 0.0,
+        }
+
+
+def test_any_product_users_count_requests_independently_of_demand():
+    """全製品の利用人数は、需要にかかわらずリクエスト数で数える。"""
+    material = _inputs([
+        _person("a@x.jp", department=DEPT_1, requests=0.0, demand=0.0,
+                total_demand_usd=0.0, total_requests=1.0),
+        _person("b@x.jp", department=DEPT_2, requests=0.0, demand=0.0,
+                total_demand_usd=50.0, total_requests=0.0),
+    ])
+    rows = _keyed(group_rows([material]))
+    assert rows[(GroupScope.DEPARTMENT, DEPT_1, MONTH)].any_product_users == 1
+    assert rows[(GroupScope.DEPARTMENT, DEPT_2, MONTH)].any_product_users == 0
+
+
+@pytest.mark.parametrize(("spend", "code_requests", "total_requests"), [
+    ([("", "3")], None, 3.0),
+    ([("Claude Code", "2"), ("Chat", "")], 2.0, None),
+], ids=["unknown-product", "unknown-chat-requests"])
+def test_primary_and_total_requests_can_be_missing_independently(
+    make_input, spend, code_requests, total_requests,
+):
+    """製品名や回数が欠けても、確定できる方の回数と人数は残す。"""
+    count_index = SPEND_HEADER.split(",").index("Request Count")
+    lines = []
+    for product, requests in spend:
+        fields = spend_row("a@x.jp", 10.0, product=product).split(",")
+        fields[count_index] = requests
+        lines.append(",".join(fields))
+    input_dir = make_input({MONTH: lines}, members=["a@x.jp,Premium"], org=ORG)
+    material = month_inputs(
+        _analyze(input_dir), GITHUB_NOT_CONFIGURED,
+        otel=OTEL_NOT_CONFIGURED, outside_org_min_lines=1000,
+    )
+    person, = material.rows
+    org = _org(group_rows([material]))
+    assert (person.code_requests, person.total_requests) == (code_requests, total_requests)
+    assert org.any_product_users == (None if total_requests is None else 1)
+    assert org.code_users == (None if code_requests is None else 1)
 
 
 def test_group_rows_are_sorted_by_scope_name_and_month():
@@ -717,6 +795,8 @@ def test_concurrent_and_unassigned_people():
         (GroupScope.DEPARTMENT, DEPT_1): 2, (GroupScope.DEPARTMENT, DEPT_2): 1,
         (GroupScope.TEAM, TEAM_1): 1, (GroupScope.TEAM, TEAM_2): 1,
     }
+    users = {(scope, name): row.any_product_users for (scope, name, _), row in rows.items()}
+    assert users == people
     # 部署の行の人数の和は組織全体と一致しない（兼務は2度・未記入は0度数える）
     assert people[(GroupScope.DEPARTMENT, DEPT_1)] + people[(GroupScope.DEPARTMENT, DEPT_2)] != 4
 
@@ -738,6 +818,21 @@ def test_medians_use_all_seat_holders_for_demand_and_users_for_loc():
     ])]))
     assert (org.code_users, org.code_demand_median_usd, org.loc_median_of_users) == (
         2, 10.0, 53.5)
+
+
+def test_loc_median_uses_only_positive_primary_requests():
+    """加えた行の中央値は主製品の回数が正の人だけで取り、対象が0人なら空欄。"""
+    rows = _keyed(group_rows([_inputs([
+        _person("a@x.jp", department=DEPT_1, requests=-1.0, total_requests=4.0, loc=900),
+        _person("b@x.jp", requests=0.0, total_requests=4.0, loc=800),
+        _person("c@x.jp", requests=2.0, total_requests=4.0, loc=10),
+        _person("d@x.jp", requests=3.0, total_requests=4.0, loc=30),
+    ])]))
+    org = rows[(GroupScope.ORGANIZATION, "", MONTH)]
+    assert (org.code_users, org.loc_median_of_users, org.any_product_users) == (2, 20.0, 4)
+    department = rows[(GroupScope.DEPARTMENT, DEPT_1, MONTH)]
+    assert (department.code_users, department.loc_median_of_users,
+            department.any_product_users) == (0, None, 1)
 
 
 def test_lead_time_and_pr_size_come_from_the_set_of_prs():
@@ -854,7 +949,8 @@ def test_code_users_3m_counts_the_people_of_the_month():
         _inputs([_person("a@x.jp", month="2026-04", team=TEAM_1),
                  _person("c@x.jp", month="2026-04", team=TEAM_2)], month="2026-04"),
         _inputs([_person("a@x.jp", month="2026-05", team=TEAM_1),
-                 _person("c@x.jp", month="2026-05", team=TEAM_2, requests=0.0)],
+                 _person("c@x.jp", month="2026-05", team=TEAM_2, requests=0.0,
+                         total_requests=1.0)],
                 month="2026-05"),
         _inputs([_person("a@x.jp", month="2026-06", team=TEAM_2),
                  _person("b@x.jp", month="2026-06", team=TEAM_2),
@@ -862,7 +958,8 @@ def test_code_users_3m_counts_the_people_of_the_month():
     ]
     keyed = _keyed(group_rows(materials))
     team = keyed[(GroupScope.TEAM, TEAM_2, "2026-06")]
-    # a は前の月の所属が違っても数え、b（前の月に行が無い）と c（5 月に使っていない）は数えない
+    # a は前の月の所属が違っても数え、b（前の月に行が無い）と c（5 月は主製品を使わず、
+    # ほかの製品だけを使った）は数えない
     assert (team.code_users, team.code_users_3m) == (3, 1)
     assert keyed[(GroupScope.TEAM, TEAM_1, "2026-05")].code_users_3m is None
 
@@ -891,6 +988,7 @@ def test_a_month_without_seat_holders_has_only_the_organization_row():
     org = _org(rows, "2026-06")
     assert (org.seat_holders, org.code_users, org.code_users_3m, org.code_demand_usd) == (
         0, 0, 0, 0.0)
+    assert org.any_product_users == 0
     assert (org.code_demand_median_usd, org.loc_median_of_users) == (None, None)
     assert org.github_people == 0
     assert all(getattr(org, name) is None
@@ -914,7 +1012,8 @@ def _group(**changes) -> GroupMonth:
     base = GroupMonth(
         scope=GroupScope.ORGANIZATION, name="", month=MONTH, spend_complete=True,
         github_data=GithubData.OK, github_cache_complete=True, seat_holders=3,
-        code_users=2, code_users_3m=1, code_demand_usd=40.0, code_demand_median_usd=10.0,
+        code_users=2, code_users_3m=1, any_product_users=None,
+        code_demand_usd=40.0, code_demand_median_usd=10.0,
         loc_median_of_users=12.5, github_people=2, merged_pr_count=3,
         pr_additions_median=20.0, lead_time_median_hours=2.0, lead_time_p90_hours=5.0,
         lines_added_capped=60, code_demand_usd_of_github_people=30.0,
@@ -937,6 +1036,8 @@ def _group(**changes) -> GroupMonth:
      "lead_time_median_hours": None, "lead_time_p90_hours": None,
      "lines_added_capped": None, "code_demand_usd_of_github_people": None},
     {"code_users": 4},
+    {"any_product_users": 4},
+    {"any_product_users": -1},
     {"code_users_3m": 3},
     {"code_users": None},
     {"github_people": 4},
@@ -963,6 +1064,7 @@ def test_group_month_rejects_wrong_values(changes):
     {"name": None},
     {"seat_holders": True},
     {"code_users": 1.0},
+    {"any_product_users": 1.0},
     {"code_demand_usd": "40"},
     {"github_data": "ok"},
     {"spend_complete": 1},
@@ -1465,7 +1567,10 @@ def _otel_group_values(group):
 
 
 def _otel_people():
-    """同じ部署で、網羅率・支出レポート・OTel のリクエストが異なる人の行。"""
+    """同じ部署で、網羅率・支出レポート・OTel のリクエストが異なる人の行。
+
+    全製品の回数は全員が正（dan は主製品を使わず、ほかの製品だけを使った人）。
+    """
     examples = (
         ("alice", OtelCoverageStatus.OK, 10.0, OtelUsage(
             requests=100, subagent_requests=40, active_days=10, prompts=20,
@@ -1481,7 +1586,8 @@ def _otel_people():
     )
     return [
         dataclasses.replace(
-            _person(f"{name}@example.com", requests=requests, department=DEPT_1, team=TEAM_1),
+            _person(f"{name}@example.com", requests=requests, department=DEPT_1, team=TEAM_1,
+                    total_requests=max(requests, 1.0)),
             otel_data=OtelData.OK, otel_coverage=coverage, otel_usage=usage,
         )
         for name, coverage, requests, usage in examples
