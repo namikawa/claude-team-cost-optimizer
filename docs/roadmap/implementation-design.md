@@ -1,24 +1,15 @@
 # Claude利活用・シート適正化機能 実装設計書
 
 - ステータス: Draft
-- 最終更新: 2026-12-03
+- 最終更新: 2026-12-17
 - 対象: `seat-analyzer` v1.0 以降の段階的拡張
 - 関連文書: [Claude利活用・シート適正化機能提案書](./claude-adoption-cost-management-proposal.md)
 - 進捗管理: [実装ステータス](./implementation-status.md)
 
 ## 1. この設計書の目的
 
-本書は、提案書の機能を一度に実装せず、小さく独立した変更として積み上げるための
-実装契約である。
-
-実装者が都度大きな設計判断を行わなくても済むよう、各Stepに次を定義する。
-
-- 目的
-- 対象ファイル
-- 実装内容
-- 受け入れ条件
-- 今回は実装しないこと
-- 依存するStep
+本書は採用した機能の仕様と検証条件を定める。§18 では機能ごとの目的、依存関係と
+受け入れ条件を示す。開発順と進捗は[実装ステータス](./implementation-status.md)を参照。
 
 ## 2. 小さく実装するための規則
 
@@ -29,7 +20,7 @@
 例:
 
 - 任意カラムを読める
-- シート変更をCSVへ出せる
+- 組織別の判定根拠を CSV に出せる
 - upgrade候補だけをV2で判定できる
 - GitHub認証をdoctorで確認できる
 - 管理画面CSVを専用プロファイルのChromeと同梱拡張機能で取得できる
@@ -48,103 +39,71 @@
 
 ### 2.3 各Stepを独立してリリース可能にする
 
-- 既存V1を常に動作可能にする
-- 新機能は未設定時に無効になる
-- 新しい入力はすべて任意とする
-- 新しい出力は既存出力と別ファイルから始める
-- V2はfeature flagまたはCLI引数で有効にする
-- 途中Stepでも全テストが成功する
+各 Step の時点で従来の利用方法で分析でき、全テストが通ることを確認する。
+未完成の機能は利用者向けの手順に含めない。任意の入力や機能を有効にしない場合も、
+通常の分析は実行できる。正式分析は v1.5.0 から V2 が既定で、現行版では V1 も指定できる（§22）。
 
 ### 2.4 将来機能を先回りしない
 
-現在のスコープ外:
-
-- OpenTelemetry
-- effort、speed、subagent
-- retry、error、compaction
-- Jira、CI/CD、DORA
-- Enterprise Analytics API
-- 管理画面のシート・credit自動変更
-
-これらの抽象化や汎用基盤を現在のStepで作らない。
+OpenTelemetry の収集基盤の構築は利用側の範囲とし、既存のイベントの取得と分析を
+扱う（§27）。管理画面でのシート・クレジットの自動変更や、Jira・CI/CD などの別基盤の
+ための抽象化は加えない（§25）。
 
 ## 3. 確定した要件
 
 ### 3.1 目的
 
-- コスト削減より、Standard/Premium/usage creditの適正化を優先する
-- Claude Code利用の促進を重視する
-- シート変更担当者とは別の観点から判断をレビューする
-- 担当者個人ではなく、シート変更という意思決定を評価する
+- 全製品の需要と実課金を基に、Standard・Premium・追加クレジットの適正配置を支援する。
+- 組織の担当者に判断の根拠と注意点を示す。
+- 開発責任者に活用と成果の時系列を示す（§27）。
 
 ### 3.2 判定
 
-```text
-Standard → Premium:
-  1か月でも十分に強い需要があれば候補化
-
-Premium → Standard:
-  2か月連続の低利用で候補化
-
-一時的なStandard高需要:
-  Premiumとusage creditを比較
-```
+正式分析 V2 は、必要な完全月がそろい、加入・変更直後などの保留条件に当たらない人を
+評価する。昇格は追加クレジットの状態に応じて実課金、有限上限への到達、需要の継続性を
+使い分ける。降格は評価窓の全完全月で需要と実課金の条件を確認する（§10・§12）。
 
 ### 3.3 運用
 
-- 週次にCSVを取得する
-- 週次は急増・停止・変更検出
-- 月次はシート候補・変更後効果・GitHub参考指標
-- シート変更は担当者が管理画面で行う
-- システムはread-only
-- 変更履歴の手入力を要求しない
-- 追加の月次手作業は5分以内を目標とする
+- 月次の正式分析でシート候補と根拠を確認する。月中は速報で需要の見通しとメンバー変動を見る。
+- シートの変更は担当者が管理画面で行う。変更履歴の手入力は求めない。
+- 公式 CSV の取得は手動でも行える。週次・月初の定期実行は任意（§14.5）。
 
 ### 3.4 データ取得
 
 - Spend、Members、Code Analyticsは公式CSV
 - 管理画面CSVは専用プロファイルのChromeと同梱拡張機能による取得を許容（§14）
-- CSVがない管理画面表は小さな手入力CSVを使用する
 - GitHubはローカルの認証済み`gh`を使用
 - GitHubリポジトリはOrganization単位で自動発見
 - ソースコード、diff、PR本文は取得しない
 
 ### 3.5 プロダクト
 
-- Claude Codeをprimaryとする
+- 主製品は `product_policy.primary` で設定し、既定は Claude Code とする
 - Chat、Cowork、Claude Design等はsupplementaryとする
 - 費用には全プロダクトを含める
 - シートの判定（昇格・降格・credit）は全プロダクトの需要で行い、primary / supplementaryの
   区別を条件にしない（Track 11）。開発者以外が主に使う組織では、CoworkやChatが主な利用先に
   なるため
 - 活用の可視化（Code / 全productの特徴量、usage-summary、dashboardのproduct軸、§27）は
-  primaryをClaude Codeとして続ける
+  設定された主製品を使う
 - 禁止機能はpolicy warningとする
 
 ### 3.6 分析単位
 
-- 新機能はClaude組織ごとに独立して分析する
-- GitHub OrganizationもClaude組織ごとに1つ設定する
-- 組織を跨いだユーザー結合・最適化を行わない
-- 既存の複数組織一括実行機能は維持してよい
-
-ここでの組織は入力ディレクトリ（`input/<組織名>/`）の単位。1つの組織が複数のTeamスペース
-（claude.ai上では別のorganization）を持つ場合の扱いは§26。
+分析は `input/<組織名>/` ごとに独立して行う。一括分析でも、人の結合やシートの
+判断は組織の中に限る。複数の Team スペースを持つ組織ではメールで対応付け、
+ID の解決は各スペース内で行う（§8・§26）。GitHub の取得と集計は
+`github_org` を設定した組織が対象（§15）。
 
 ## 4. ゴールと非ゴール
 
 ### 4.1 ゴール
 
-- stable IDを利用できる
-- シート変更をMembers差分から検出できる
-- upgradeとdowngradeで異なる履歴条件を使える
-- Standard/Premium/creditを比較できる
-- 推奨と実変更を照合できる
-- 変更後2/4/8週を評価できる
-- GitHub PR数・リードタイムを参考表示できる
-- 管理画面CSVを専用プロファイルのChromeと同梱拡張機能で取得できる
-- 管理画面の請求書の領収書（PDF）を同じ仕組みで取得できる
-- 既存V1を壊さずV2へ移行できる
+- メンバー一覧の差分で加入・シート変更を検出し、正式分析 V2 で直後の判定を保留できる。
+- 全製品の需要、実課金と追加クレジット上限から、必要な観測期間に応じた根拠を示せる。
+- 公式 CSV と指定された領収書を専用 Chrome と同梱拡張機能で取得できる（§14）。
+- GitHub の成果と OpenTelemetry の使い方を、設定に応じて活用の時系列で読める（§27）。
 
 ### 4.2 非ゴール
 
@@ -152,7 +111,7 @@ Premium → Standard:
 - 個人の人事評価
 - PR指標を判定の正解ラベルにすること
 - 5時間枠・週次上限の直接観測
-- OpenTelemetryの導入
+- OpenTelemetry の収集基盤の構築と端末への配布
 - 常時稼働サーバ
 - リポジトリの手動列挙
 - 非公開APIの利用
@@ -163,81 +122,33 @@ Premium → Standard:
 ### 5.1 現行
 
 ```text
-CSV
-  → ingest.py
-  → pricing.py
-  → analyze.py
-  → report.py
-  → report / dashboard / recommendations（6.2の命名規則）
+公式 CSV（手動・専用 Chrome） / members-info
+  → 入力検査・読み込み
+  → スペース別の需要・実課金・メンバー変動
+  → 人別の合算とシート判定（主・副の扱いは §26）
+  → 組織別の正式資料・速報
+GitHub の月次キャッシュ → 正式分析の参考値
+GitHub・OpenTelemetry の月次キャッシュ（任意） → 活用の時系列資料
 ```
 
 ### 5.2 目標
 
-```text
-Official CSV ───────────────┐
-Admin table / settings ─────┤
-GitHub PR metadata ─────────┤
-                            ▼
-                 Loader / Data Doctor
-                            ▼
-                   Canonical DataFrame
-                            ▼
-             Features / Seat change events
-                            ▼
-           V1 decision      V2 decision
-                  │             │
-                  └──────┬──────┘
-                         ▼
-               Evidence / Decision audit
-                         ▼
-                Markdown / CSV / HTML
-```
+分析と出力はローカルで行う。組織別の資料、運用者向けの横断サマリ、開発責任者向けの
+活用資料の出力条件と共有先は §6.2 を参照。
 
 ### 5.3 モジュール
 
-既存:
+モジュールの一覧と層は `src/seat_analyzer/` の構成と `tests/test_module_deps.py` の
+`LAYERS` を参照。入力は `ingest.py`、分析は `analyze/`、出力は `report/` が担う。
+新しい出力は出力パッケージの中に形式ごとに足し、判定の版ごとの単一モジュールは作らない。
+旧 Step 中の `analyze.py`、`report.py`、`report_v2.py` は、それぞれ現行の分析、
+出力パッケージの責務を指す。
 
-```text
-src/seat_analyzer/
-  cli.py
-  config.py
-  ingest.py
-  pricing.py
-  analyze.py
-  report.py
-```
-
-段階的に追加:
-
-```text
-src/seat_analyzer/
-  domain.py             # enum、dataclass、reason code
-  data_quality.py       # 構造化issue、doctor
-  identity.py           # subject_id
-  product_usage.py      # Codeと全productの特徴量
-  seat_changes.py       # Members差分の正準event
-  usage_intervals.py    # 累積snapshotから区間利用へ変換
-  decision_v2.py        # upgrade/downgrade/credit
-  decision_audit.py     # 推奨と実変更の照合・追跡
-  admin_inputs.py       # seat/creditの正準入力
-  claude_export.py      # claude.ai の CSV 取得（計画・検証・配置・Chrome の起動と終了）
-  browser_extension/    # Chrome 拡張機能（非 .py の同梱物。ページ操作とダウンロードの振り分け）
-  github_collect.py     # ghによるPR metadata
-  github_metrics.py     # PR数・lead time
-  report_v2.py          # 新規CSV/Markdown
-```
-
-上の2つのブロックは設計時点の想定で、現状とは次の点が異なる。モジュールの一覧と層の正は`src/seat_analyzer/`の構成と`tests/test_module_deps.py`の`LAYERS`で、以下はその要点だけを書く。
-
-- `report.py`は`report/`パッケージになっている。`__init__.py`が公開APIとオーケストレーションで、主なファイルは出力形式ごとの`markdown.py`/`html.py`/`csv_out.py`と、共通処理の`document.py`/`format.py`/`text.py`
-- `analyze.py`も`analyze/`パッケージになっている（主なファイルは`__init__.py`/`pipeline.py`/`credits.py`/`midmonth.py`）
-- 段階的に追加する一覧のどれが既にあるかは`src/seat_analyzer/`の構成で確かめる。一覧に無いものとして、考察執筆まわりの`discussion.py`/`leakcheck.py`/`public_text.py`もある
-- `report_v2.py`という単一モジュールは作らない。新しい出力は`report/`パッケージの中へ、出力形式ごとに足す（CSVなら`report/*_csv.py`）。以降のStepで対象として`report_v2.py`または`report.py`と書かれている箇所は、この方針に読み替える。責務ごとの実ファイル名は各Trackの着手時に個別に確定させる（着手しないTrackを先回りして書き換えない。§2.4）
 - V2判定の結線（SubjectHistoryの組み立てと判定の実行）は`decision_evidence.py`（層25）、CSVの書き出しは`report/evidence_csv.py`
 - 設定の既定は`src/seat_analyzer/default-config.yaml`が唯一の源。リポジトリ直下・ワークスペースの`config.yaml`は差分だけを書く任意の上書きファイルで、gitignore済み。以降のStepで対象として`config.yaml`と書かれている箇所は`default-config.yaml`に読み替える
 - email → GitHub loginの対応表は`members-info.csv`の`GitHub ID`列で持つ。以降のStepで`github-members.csv`と書かれている箇所は`members-info.csv`の`GitHub ID`列に読み替える
 - モジュールを増やすときは`tests/test_module_deps.py`の`LAYERS`へ層を割り当てる。パッケージ内importは自分より厳密に下の層だけを指してよく、同層どうしのimportも認めない。層に無いモジュールを足すとテストが落ちる
-- Track 6 は方式を変更し、Step 25〜30 を見送って Step 50〜51 で実装する（§14）
+- Track 6 は方式を変更し、Step 25〜30 を見送って Step 50〜51 で提供した（§14）
 
 ## 6. ディレクトリ
 
@@ -249,65 +160,41 @@ input/<org>/
   members/
   code-analytics/
   members-info.csv        （GitHub ID 列を含む）
-  admin/
-    organization-YYYY-MM-DD.csv
-    users-YYYY-MM-DD.csv
   github-cache/
     prs-YYYY-MM.json      （schema 2 から PR ごとのコミットを含む。§7.6）
   otel-cache/
     otel-YYYY-MM.json     （Claude Code の OpenTelemetry の集計。§7.7・§27）
 ```
 
+管理用 CSV の形式と現在の扱いは §7.4・§7.5 を参照。
+
 ### 6.2 出力
 
-既存:
+組織別ファイルの既定の置き場は `reports/<組織名>/YYYY-MM/`。ファイル名は
+`<種別>-YYYYMM-<組織名>.<拡張子>` で、表では種別と形式を示す。
+名前は `report/naming.py` で組み立てる。
 
-```text
-reports/<org>/<month>/
-  report-<YYYYMM>-<org>.md
-  details-<YYYYMM>-<org>.md
-  dashboard-<YYYYMM>-<org>.html
-  recommendations-<YYYYMM>-<org>.csv
-  usage-summary-<YYYYMM>-<org>.csv
-  preview-<YYYYMM>-<org>.md              # 速報モードのみ
-  preview-dashboard-<YYYYMM>-<org>.html  # 速報モードのみ
-reports/summary/
-  <month>.md              # 複数組織を一括実行した場合のみ
-```
+| 出力 | ファイル | 読者・用途 |
+|---|---|---|
+| 組織別・正式分析 | `report`（Markdown） | 対象組織の担当者。推奨・注意・考察 |
+| 同上 | `details`（Markdown） | 対象組織の担当者。人別の根拠、部署・チーム、月中の推移 |
+| 同上 | `dashboard`（HTML） | 対象組織の担当者。検索や並べ替えのできる自己完結の資料 |
+| 同上 | `recommendations`（CSV） | 対象組織の担当者。推奨の表計算用データ |
+| 同上 | `usage-summary`（CSV） | 対象組織の担当者。支出明細に現れる人の製品別利用 |
+| 同上・V2 のみ | `decision-evidence`（CSV） | 対象組織の担当者。判定根拠 |
+| 同上・GitHub 有効かつ対象月のキャッシュとリポジトリ一覧が利用可能 | `github-summary`（CSV） | 対象組織の担当者。GitHub の参考値。dashboard には載せない |
+| 組織別・速報 | `preview`（Markdown） | 対象組織の担当者。一次判断と考察 |
+| 組織別・速報 | `preview-dashboard`（HTML） | 対象組織の担当者。月途中の状況 |
+| 横断・複数組織の正式分析 | `reports/summary/YYYY-MM.md` | 運用者本人。組織横断の比較と合計 |
+| 活用・正式分析 | `reports/summary/adoption-people-YYYYMM-<組織名>.csv` | 開発責任者。人別の月次参考値 |
+| 同上 | `reports/summary/adoption-teams-YYYYMM-<組織名>.csv` | 開発責任者。組織・部署・チームの月次集計 |
+| 同上 | `reports/summary/adoption-report-YYYYMM-<組織名>.html` | 開発責任者。月ごとの変化 |
 
-組織×月ディレクトリの成果物は`{種別}-{YYYYMM}-{組織名}.{拡張子}`で命名する（共有で
-フォルダの外へ出したときにファイル名だけで判別できるようにするため）。名前を組み立てる
-のは`report/naming.py`の1箇所。`summary/<month>.md`は対象外（担当者へ共有しない内部の
-文書で、月は既に名前にある）。以下で種別名だけを書いている箇所も同じ規則に従う。
+活用の3ファイルは `adoption.enabled: true` のとき、単独の分析でも組織ごとに出力する。
+横断サマリも活用資料も組織の担当者に渡す資料には含めない。
+`reports/summary/` をフォルダごと共有しない。
 
-`details`・`usage-summary`・`preview`・`preview-dashboard`・`summary/<month>.md`はこの
-設計書の作成後に追加された既存出力で、いずれもgoldenテストのバイト一致比較の対象。
-不変条件を書くときはこれらを落とさない。
-
-追加:
-
-```text
-reports/<org>/<month>/
-  data-quality.json
-  seat-change-events.csv
-  decision-evidence.csv
-  decision-audit.csv
-  follow-up.csv
-  github-summary.csv
-  review.md
-  history/
-    <snapshot-id>/
-      decision-evidence.csv
-      source-manifest.json
-reports/summary/
-  adoption-report-<YYYYMM>-<org>.html  # §27.8。読者は CTO と開発責任者
-  adoption-teams-<YYYYMM>-<org>.csv    # 同上
-  adoption-people-<YYYYMM>-<org>.csv   # 同上
-```
-
-`adoption-report`・`adoption-teams`・`adoption-people`は読者が違う（§27.8）。組織の担当者へ
-共有する`reports/<org>/`には置かず、担当者へ共有しない`reports/summary/`に置く。名前は
-組織×月ディレクトリの成果物と同じ規則（`{種別}-{YYYYMM}-{組織名}.{拡張子}`）にする。
+`doctor --format json` の検査結果は標準出力に書く。
 
 ### 6.3 取得のstaging
 
@@ -326,46 +213,22 @@ reports/summary/
 
 ### 7.1 Spend
 
-既存カラムに任意列を追加する。
+列名は正規化後の名前で示す。メンバー一覧（§7.2）との比較も以下にまとめる。
 
-| カラム | 必須 | 説明 |
-|---|---:|---|
-| `email` | Yes | 正規化済みメール |
-| `account_uuid` | No | 安定ID |
-| `user_id` | No | 安定ID |
-| `product` | Yes | product |
-| `model` | Yes | model |
-| `requests` | No | request数 |
-| `prompt_tokens` | Yes | input tokens |
-| `completion_tokens` | Yes | output tokens |
-| `gross_spend` | No | 割引前 |
-| `net_spend` | Yes | 実課金 |
-| `uncached_input_tokens` | No | 未cache |
-| `cache_read_tokens` | No | cache read |
-| `cache_write_5m_tokens` | No | cache write |
-| `cache_write_1h_tokens` | No | cache write |
-| `web_search_count` | No | Web Search |
-| `month` | Yes | `YYYY-MM` |
-| `source_file` | Yes | 原本 |
+| 区分 | §7.1 支出レポート | §7.2 メンバー一覧 |
+|---|---|---|
+| 原本に必要 | `email`、`model`、`prompt_tokens`、`completion_tokens` | `email`、`seat_type` |
+| 任意で、列がなければ欠損値（NA）の列を足す | `account_uuid`、`user_id`、`gross_spend`、`web_search_count` | `account_uuid`、`user_id`、`member_status`。状態は前後の空白だけ除き大文字・小文字を保つ |
+| 任意で、列がなければ足さない | `product`、`net_spend`、`requests`。キャッシュ内訳の `uncached_input_tokens`、`cache_read_tokens`、`cache_write_5m_tokens`、`cache_write_1h_tokens` は4列すべてか、すべてなし。一部だけなら読み込みエラー | 観測日はファイル名から扱う。`snapshot_date` は入力・自動追加の列に含めない |
+| 原本の外で持つ情報 | 対象月 `month` は読み込み時に追加。原本のパスは読み込み結果の付帯情報 | 原本のパスも同様。どちらにも `source_file` 列を要求・追加しない |
 
-キャッシュ内訳の4列は、4列そろうか1列も無いかのどちらか。一部だけある場合はロード時エラー。
-
-任意カラムがない場合は`NA`とする。0で補わない。
+読み込み時に列が存在しないことと、集計時にゼロとして扱うことは別である。実課金の集計では
+`net_spend` の列がない場合や欠けた値を 0 として扱う。課金がなかったと確認できるとは限らない。
 
 ### 7.2 Members
 
-| カラム | 必須 | 説明 |
-|---|---:|---|
-| `email` | Yes | 正規化済みメール |
-| `account_uuid` | No | 安定ID |
-| `user_id` | No | 安定ID |
-| `seat_type` | Yes | standard/premium/unassigned/unknown |
-| `member_status` | No | active/invited/deactivated等 |
-| `snapshot_date` | No | snapshot日 |
-| `source_file` | Yes | 原本 |
-
-`member_status`は前後空白だけを除去し、大小文字を含む入力値を保持する。
-既知statusとの比較が必要な場合は、入力値を失わないよう利用側で正規化する。
+メンバー一覧の列は §7.1 の表を参照。席種は `standard`、`premium`、`unassigned`、
+`unknown` に正規化する。
 
 ### 7.3 GitHub members
 
@@ -393,7 +256,11 @@ user@example.com,架空推進3部,Nebula-AI,エンジニア,250,,example-user
 
 ### 7.4 Admin organization
 
-`input/<org>/admin/organization-YYYY-MM-DD.csv`
+`admin/` の契約情報と人別の設定には、CSV を読み取って対象時点の値を選ぶ処理がある。
+通常の `analyze`、`doctor`、`collect` はこれらの CSV を読み取らず、検査や判定にも使わない。
+追加クレジットの上限は members-info とスペースの設定に従う（§26.3）。
+
+読み取り処理が扱う形式は `input/<org>/admin/organization-YYYY-MM-DD.csv`。
 
 | カラム | 必須 | 説明 |
 |---|---:|---|
@@ -412,7 +279,8 @@ user@example.com,架空推進3部,Nebula-AI,エンジニア,250,,example-user
 
 ### 7.5 Admin users
 
-`input/<org>/admin/users-YYYY-MM-DD.csv`
+読み取り処理が扱う形式は `input/<org>/admin/users-YYYY-MM-DD.csv`。
+通常の CLI での扱いは §7.4 を参照。
 
 | カラム | 必須 | 説明 |
 |---|---:|---|
@@ -535,12 +403,19 @@ sessions: email + "|" + date + "|" + 端末の種類
 
 ### 8.2 ID伝播
 
-1. 全入力から`email ↔ stable ID`を収集
-2. emailにstable IDが1つだけなら確定
-3. Spendのstable IDを同じemailのMembersへ伝播
-4. conflict時は伝播しない
+- 正式分析 V2 は、スペースごとに採用したメンバー一覧と対象月の支出で本人を照合する。
+  結び付いた記録の中で同種の ID が複数に分かれた場合は、本人を確定せず、
+  判定保留の理由（`IDENTITY_CONFLICT`）になる。`account_uuid` と `user_id` が
+  一つずつあるだけなら衝突ではない。
+- 加入・シート変更の検出では、主スペースにある全月のうち、観測日が特定でき、
+  データ行のあるメンバー一覧を使う。隣り合う観測の組ごとに ID を照合する。このときの衝突は
+  分類できない観測として扱い、対象月の照合結果と区別する。
+- 月次の利用集計と主副の対応には正規化したメールアドレスを使う。メール変更前後を
+  すべての月・スペースで追跡する仕組みはない。
 
 ### 8.3 品質
+
+decision-evidence の `identity_quality` 列には、本人照合の結果を次の値で出す。
 
 | 値 | 条件 |
 |---|---|
@@ -550,16 +425,12 @@ sessions: email + "|" + date + "|" + 端末の種類
 | `conflict` | 複数ID |
 | `unresolved` | emailもない |
 
-conflictはシート判断を保留する。
-
-- 1つの`account_uuid`と1つの`user_id`の併存は正常とする
-- 同一identity内で同種stable IDが複数に分岐した場合をconflictとする
 - conflictは矛盾した連結成分全体を保留し、部分的なsubject確定を行わない
-- conflictをQualityIssueへ変換する際は、影響件数と影響したemail・stable IDを
-  `scope`へ含める
-- conflictのレポートセクションはissueが存在するときだけ表示する
-- `email_consistent`は必要期間の履歴を呼び出し側が確認した場合だけ使用し、
-  証拠行数から自動推測しない
+- `email_consistent`は必要期間の履歴を呼び出し側が確認した場合だけ使用し、証拠行数から
+  自動推測しない。通常の分析は確認したemailを渡さないので、stable IDの無い人は
+  `email_fallback`になる
+- 本人照合の結果を一覧にする専用の表示や `doctor` の専用検査はない。判定保留の理由と
+  入力検査は区別する。
 
 ## 9. Product usage
 
@@ -640,9 +511,9 @@ primary以外のproductをすべてsupplementaryとして数える（一覧を�
 
 ### 9.3 判定への利用
 
-- シート判定（§12）は`total_demand_usd`だけを見る。`code_demand_usd`・`supplementary_high`は
+- V2 の需要の条件（§12）は `total_demand_usd` を使う。`code_demand_usd`・`supplementary_high`は
   判定の条件にしない（Track 11で分類軸を外した）
-- 活用の可視化と習熟の時系列（§27）は`code_demand_usd`を主にする
+- 活用の可視化と時系列資料（§27）は`code_demand_usd`を主にする
 - 禁止productはseat判定へ影響させずpolicy warning
 
 ### 9.4 分類に無いproductの通知
@@ -717,7 +588,7 @@ class SeatChangeEvent:
 subject_id + from_seat + to_seat + changed_after + changed_before
 ```
 
-同じ入力で再実行してもeventを重複出力しない。
+同じ入力で再実行しても判定に使うイベントは重複しない。
 
 ### 10.4 分類できない観測と不完全なスナップショット
 
@@ -739,43 +610,10 @@ subject_id + from_seat + to_seat + changed_after + changed_before
 
 ## 11. Usage interval
 
-2/4/8週評価のため、月初からの累積Spendスナップショットを区間利用へ変換する。
-
-### 11.1 同一月
-
-```text
-snapshot A: 07-01..07-07 cumulative=100
-snapshot B: 07-01..07-14 cumulative=180
-
-interval A: 07-01..07-07 demand=100
-interval B: 07-08..07-14 demand=80
-```
-
-### 11.2 月替わり
-
-新しい月の最初のsnapshotは、そのファイルの開始日から終了日を1区間とする。
-前月累積値との差分を取らない。
-
-### 11.3 interval columns
-
-- subject_id
-- interval_start
-- interval_end
-- observed_days
-- total_demand_usd
-- code_demand_usd
-- billed_extra_usd
-- total_requests
-- code_requests
-- source_before
-- source_after
-
-### 11.4 品質
-
-- 累積値が減少した場合はwarning
-- シート変更と同じ区間にある利用は`mixed_seat_interval=true`
-- mixed intervalは主評価から除外し、参考値にする
-- 7日未満のintervalは短期変動としてflagを付ける
+席の変更前後の利用を任意の区間に集計する旧案は見送り（§18 の Step 20）。
+[利用者向けリファレンス](../reference.md)にあるとおり、月中の利用推移は
+同月の累積スナップショットの差分で表示する。月中のメンバー変動と、V2 で判定に使う
+変更検出は §10 と §18 の Step 9 を参照。
 
 ## 12. Decision V2
 
@@ -849,7 +687,7 @@ V1は従来どおりallowanceを使う。需要の方針線は課金額の推定
 ちょうど同額はこの条件を満たさない（条件は「上回った」ことなので）。
 
 需要の側は方針線との比較だけで見る。降格は評価窓の全完全月で全product需要が方針線未満、
-実課金が観測できない組織の昇格は対象月の全product需要が方針線以上であることを条件とする。
+追加クレジットが無効な Standard の昇格は対象月の全product需要が方針線以上であることを条件とする。
 方針線は推定値ではないので、allowanceとの大小関係は検証しない。
 
 昇格と降格を毎月往復しないための歯止めは、ヒステリシスだけが担う。降格は評価窓
@@ -864,18 +702,20 @@ V1は従来どおりallowanceを使う。需要の方針線は課金額の推定
 
 ### 12.4 Upgrade
 
-必要履歴:
+必要な完全月数は `decision_v2.upgrade.min_complete_months`（昇格、既定1）と
+`decision_v2.downgrade.min_complete_months`（降格、既定2）で設定する。いずれも1以上の整数。
+追加クレジットが無効な Standard で対象月からさかのぼり、方針線以上の需要が
+完全月で2か月連続したかを見る条件は、必要な完全月数の設定とは別である。
 
-```yaml
-decision_v2:
-  upgrade:
-    min_complete_months: 1
-```
+追加クレジットが有効な Standard は、実課金が席料の差額を所定の幅以上上回るか、
+有限の上限に到達すると、昇格の候補になる。この昇格判断に方針線は使わない。
+Premium の降格は有効時も方針線を使い、評価する完全月のすべてで需要が方針線未満で、
+実課金がないことを求める。
 
 候補条件:
 
 1. current seatがStandard
-2. 完全月が1か月以上
+2. 設定した必要完全月数がそろっている
 3. usage credit上限κの状態に応じた信号が成立
 4. partial month、identity conflictではない
 
@@ -907,18 +747,12 @@ decision_v2:
 
 ### 12.5 Downgrade
 
-必要履歴:
-
-```yaml
-decision_v2:
-  downgrade:
-    min_complete_months: 2
-```
+必要な完全月数は §12.4 を参照。
 
 候補条件:
 
 1. current seatがPremium
-2. 直近2完全月で全product需要が低い
+2. 評価窓の全完全月で全製品の需要が方針線未満
 3. 実課金・credit上限到達がない
 4. 直近のシート変更ではない
 5. partial month、identity conflictではない
@@ -927,17 +761,16 @@ decision_v2:
 飛ばして完全月だけを採る。誤ったdowngradeは業務を止めるため、条件は窓の全月で成立する
 ことを要求する。
 
-条件3は窓のいずれかの月に実課金があれば候補から外す（Premiumでの実課金は、需要が
-Premiumの込み枠を超えた観測）。credit上限への到達は実課金の発生を伴うため、この検査に
-含まれる。
+条件3は窓のいずれかの月に実課金があれば候補から外す。
+credit上限への到達は実課金の発生を伴うため、この検査に含まれる。
 
 条件2は費用の軸で、窓の全月で全product需要が方針線（`premium_justification_usd`）未満で
 あることを要求する。境界（ちょうど同額）は方針線以上として扱い、降格の候補にしない。
 成立した降格の理由コードは`SUSTAINED_LOW_TOTAL_DEMAND`と`CAPACITY_SIGNAL_UNAVAILABLE`。
 
 需要の中身（Codeか補助productか）は降格の条件にしない（§3.5・§9.3）。Code需要の大きい利用者も、
-全product需要が方針線未満の月が窓に続けば降格の候補になる。方針線はシート差額の数倍の水準に
-置いてあり、その未満の需要はStandardの枠で足りるとみなす。
+全製品の需要が評価窓で方針線未満なら、実課金などの条件と合わせて評価する。
+方針線はシート差額の数倍の水準に置いてあり、その未満の需要はStandardの枠で足りるとみなす。
 
 ### 12.6 Credit
 
@@ -955,17 +788,20 @@ Premiumの込み枠を超えた観測）。credit上限への到達は実課金�
 
 credit設定が不明なら金額を断定せず`CreditAction.REVIEW`とする。
 
-継続性のゲートを適用するのはcreditが無効な組織（上限κ=0）の昇格だけとし、creditが有効な
-組織は§12.4どおり1完全月で判定する。実課金という観測がある組織では観測を優先し、観測が
-構造的に得られない組織（κ=0では実課金が常に0）でだけ継続性で代替する。
+継続性のゲートを適用するのはcreditが無効な組織（上限κ=0）の昇格だけとし、
+creditが有効な組織は §12.4 の完全月数と実課金・上限の条件で判定する。実課金という
+観測がある組織では観測を優先し、観測が構造的に得られない組織（κ=0では実課金が常に0）でだけ
+継続性で代替する。
 
 κ=0で需要が方針線以上になったのが1か月だけの場合は、席を変えず`ENABLE_WITH_CAP`とする。
 上限つきcreditの付与は可逆な計測手段で、1か月の課金実測を取ることが「実課金が構造的に0の
 ためPremium昇格の根拠が永久に出ない」行き詰まりへの回答になる。
 
-週次snapshotの継続上昇は2完全月連続と同等の継続性として扱い、対象月内の当月消費の観測点が
-3点以上あって取得日順に狭義単調増加していることを要求する。当月消費は月次でリセットされる
-ため比較は対象月の点だけで行い、横ばいは上昇とみなさない（消費が止まった状態と区別できない）。
+通常の分析は月内の消費の観測点を判定に渡さないため、`CREDIT_CONSUMPTION_RISING` は出ない。
+判定関数に観測点を渡す場合、継続上昇は2完全月連続と同等の継続性として扱い、
+対象月内の当月消費の観測点が3点以上あって取得日順に狭義単調増加していることを要求する。
+当月消費は月次でリセットされるため比較は対象月の点だけで行い、
+横ばいは上昇とみなさない（消費が止まった状態と区別できない）。
 
 継続性はいずれの形（2完全月連続・月内の継続上昇）でも、対象月で需要が方針線以上であること
 を前提とする（継続性は「その状態が続いているか」を見る条件で、それ自体は候補化の根拠に
@@ -994,21 +830,12 @@ statusは人が取るべきアクションがあるかで決まる。seat action
 
 ### 12.7 Confidence
 
-次元:
+V2 の確度は、方針線の位置によってシートの結論が変わるかを示す。基準とその上下
+100 USD の3通りで、基準と同じシートの結論になる回数（`policy_stability`）を数え、
+3回なら高、2回なら中、1回なら低と表示する。追加クレジットの提案は比べない。
+保留・判定対象外は「—」。
 
-- usage coverage
-- identity quality
-- seat history coverage
-- credit setting coverage
-- policy stability
-
-policy stabilityは、方針線（`premium_justification_usd`）を±$100ずらした3通り（−・基準・
-+の順）でseat actionを評価し、基準と同じseat actionになった数（基準を含むので1〜3）とする。
-3は「線の置き場所に結論が依存していない」、1は「線をどこへ引くかで結論が変わる」を表す。
-判定が費用の軸に到達しない場合（hard blocker、またはrecent窓で`OBSERVE`へ倒れた場合）は
-値を持たない（None）。「3/3で安定」と「方針線が判定に関与しなかった」を区別するため。
-
-Billing契約情報やOTelをupgrade/downgradeの必須条件にしない。
+Billing 契約情報や OpenTelemetry は昇格・降格の必須条件にしない。
 
 hard blocker:
 
@@ -1027,89 +854,15 @@ recent seat changeの判定材料はSeatChangeEvent（§10）とする。event�
 窓と重なる場合をrecentとみなす。スナップショット間隔が広く変更時点を絞れない場合は
 区間が広がり、この重なり判定によって保留側（`OBSERVE`）へ倒れる。スナップショット
 ペアが無くeventを検出できない場合は`RECENT_SEAT_CHANGE`を発火させずに判定を進め、
-seat history coverageとして確度へ反映する（hard blockerにしない）。分類できない
+観測の組が無いことだけを理由に保留にはしない。分類できない
 観測（§10.4）がrecent窓と重なるsubjectは、eventが無くても`OBSERVE`側へ倒す。
 したがってV2判定はTrack 3のStep 10〜12を前提にしないが、Step 9には依存する。
 
 ## 13. Decision audit
 
-### 13.1 推奨snapshot
-
-各正式分析で、既存レポートとは別に変更しないsnapshotを保存する。
-
-```text
-reports/<org>/<month>/history/<snapshot-id>/decision-evidence.csv
-```
-
-`snapshot-id`:
-
-```text
-<source-end-date>-<short-source-hash>
-```
-
-同じsource hashなら上書きしてよい。異なるsourceなら別snapshotとする。
-
-### 13.2 実変更との照合
-
-シート変更eventごとに、`changed_after`以前で最も新しいdecision snapshotを選ぶ。
-
-分類:
-
-- `matched`
-- `recommended_not_changed`
-- `changed_without_recommendation`
-- `changed_opposite`
-- `not_evaluable`
-
-### 13.3 2/4/8週
-
-起点は`changed_before`とする。
-
-評価窓:
-
-- 2w: 1〜14日
-- 4w: 1〜28日
-- 8w: 1〜56日
-
-各窓の必要coverage:
-
-```yaml
-follow_up:
-  min_coverage_ratio: 0.60
-```
-
-coverage未満は`not_evaluable`。
-
-比較する主指標:
-
-- Code demandの日次rate
-- total demandの日次rate
-- billed extraの日次rate
-- Code requestsの日次rate
-
-参考:
-
-- merged PR count
-- PR lead time
-
-### 13.4 結果ラベル
-
-Premium化:
-
-- `usage_increased`
-- `usage_maintained`
-- `usage_not_increased`
-- `not_evaluable`
-
-Standard化:
-
-- `usage_maintained`
-- `credit_increased`
-- `usage_dropped`
-- `reupgraded`
-- `not_evaluable`
-
-閾値はconfig管理とし、最初はラベルより数値を主表示する。
+旧案は推奨の控えと実際の変更を照合し、変更後の利用を評価するものだった。
+目的と見送り理由は §18 の Step 10〜12・20〜24 を参照。現在の判定根拠は §12 と §18 の
+Step 19、変更検出は §10 と Step 9 に示す。
 
 ## 14. Browser-assisted collection
 
@@ -1251,6 +1004,10 @@ ID返却前に保存が完了した場合も拾う。JSONは共有routingを操�
 後片付け失敗で元の例外を隠さない。
 
 CSVのダウンロードの扱い:
+
+取得対象は、保存先を設定した後に claude.ai のページが開始した所定の CSV ダウンロードである。
+別の claude.ai タブから先に届く同種のダウンロードは識別できない。
+追加の識別方法を検討する条件は [BACKLOG](../BACKLOG.md) の項目1を参照。
 
 - claude.aiのCSVは、ページのスクリプトがデータを受け取ってから作るダウンロードで、Chromeには
   URLが`blob:https://claude.ai/`で始まるものとして見える。合成のページの検証では、この形の
@@ -1661,30 +1418,21 @@ GitHub分析は組織ごとのopt-inとする。`organizations.<組織名>.githu
 
 ### 15.2 認証
 
-- `gh auth status`をread-onlyで確認
-- private repository可視性をsmoke test
-- SSO不足・scope不足はData Doctor issue
-- tokenをPythonへ取り出さない
+認証、確認可能な権限、利用可能な残量、Organization の参照可否を確認する。
+すべての非公開リポジトリを参照できるかは検査しない。
+`gh` を読み取り専用で使い、トークンを取り出さない。
 
 ### 15.3 自動発見
 
-- Organization内の全参照可能repository
-- Archive除外
-- Fork除外
-- Template除外
-- 手動allowlist不要
-- optional denylistだけ許容
+対象は参照できる範囲に限り、アーカイブ、フォーク、テンプレートを除く。
 
 ### 15.4 PR取得
 
-- Organization単位
-- merge date range単位
-- 初回90日
-- 以後は直近月を再取得してupsert
-- 件数が多い場合は期間を週単位へ分割
-- pagination
-- 直列処理
-- rate limit時は停止・再開
+指定月を1〜7日、8〜14日、15〜21日、22〜28日、残りの日に分けて検索する。
+検索上限の1,000件を超える区間は日ごとに取り直す。日単位でも上限を超えた場合は
+元の区間全体を未完了とし、結果を採用せずに停止する。完了した別の区間は再開時に利用できる。
+
+検索は直列でページをたどる。利用上限に達した場合も停止し、完了区間から再開できる。
 
 ### 15.5 指標
 
@@ -1728,9 +1476,15 @@ doctorの対応表の検査も同じ対象者だけを見る（入れ子の組�
 
 ### 15.7 コミット単位の帰属（行数）
 
-PR の件数と lead time は PR の作成者に帰属させたまま（§15.5）、行数はコミットの作者に帰属
-させる（Step 58〜59）。PR の作成者と中のコミットの作者は別の人であることがあり（引き継ぎ・
-共同作業）、PR の additions / deletions を作成者に足すと別の人の成果が混ざる。
+PR 件数と所要時間は PR 作成者に、コミットの行数は作者の login で対応した対象者に帰属する。
+PR の作成者と中のコミットの作者は別の人であることがある（引き継ぎ・共同作業）ので、
+PR の additions / deletions を作成者に足さない。直接の対応がなく、
+作者の login がない場合と `claude` の場合は、最初にマージされた PR の作成者が
+対象者ならその人に帰属する（別の人の変更が混ざりうる）。その他の未対応の作者を
+作成者に付け替えない。PR の集計対象外でも、中のコミットが対象になる場合がある。
+上の例外を当てても対象者に帰属できないコミットは `unresolved` として件数だけ残し、
+行数の合計に含めない。照合にメールアドレスと共著者は使わない
+（同じアカウントに複数のアドレスが結び付くため、見分けるのは login）。
 
 - 取得: 検索の GraphQL に`commits`を足し、PR ごとに oid・作者の login とメール・additions・
   deletions・committedDate を取る（§7.6）。1 回で取り切れない PR（総数が 1 回の上限を超える）は
@@ -1761,19 +1515,7 @@ PR の件数と lead time は PR の作成者に帰属させたまま（§15.5�
   作られたコミットも、上の規則で前の月の分まで除く）。前の月のキャッシュが無い・コミットを
   持たない（schema 1）・収集が完了していないときは、その月を挙げて、月をまたぐ重複を
   除けていないことを警告する
-- 作者の解決: コミットの作者の login が対象者の login（GitHub ID の対応表）に当たればその人。
-  login が無い（git の作者情報が GitHub アカウントに結び付かない）コミットと、作者が Claude の
-  コミット（次の箇条）は、帰属する PR の作成者が対象者ならその人に帰属させる（別の人の
-  コミットが混ざりうる）。どれにも当たらなければ`unresolved`として件数だけ残す。メール
-  アドレスでの突き合わせはしない（キャッシュの author email は集計に使わない。保存を
-  やめるのは、キャッシュの形式を次に変えるときに合わせる）
-- 作者が Claude のコミット: 作者の login が`claude`（大文字小文字を区別しない）のコミット。
-  Claude Code が共著者の行に使うアドレスなどを、GitHub がこのアカウントに結び付ける。git の
-  作者が人でなく Claude になっている変更なので、その PR を作った人の成果として数える
-  （Step 75）。作者の login の照合が先で、対応表に`claude`という login の対象者がいれば
-  その人に帰属する。PR の作成者が対象者でなければ`unresolved`のまま。見分けるのは login で、
-  メールアドレスは見ない（同じアカウントに結び付くアドレスが複数あるため）。人が作者で
-  Claude が共著者のコミットは、作者の人に帰属する（共著者は見ない）
+
 - 上限つき合計: 1 コミットの追加行が`github.large_commit_lines`（既定 5,000）を超える
   コミットは「大きな変更」として合計から外し、件数を別に数える（lock ファイル・生成物・
   外部コードの取り込みが行数の合計を決めてしまうため）。ファイル単位の除外はしない（PR ごとの
@@ -1813,14 +1555,6 @@ uv run seat-analyzer analyze \
   --org <org> \
   --month YYYY-MM \
   --decision-version v1|v2
-
-uv run seat-analyzer review \
-  --org <org> \
-  --month YYYY-MM
-
-uv run seat-analyzer collect \
-  --org <org> \
-  --source admin
 
 uv run seat-analyzer collect \
   --source claude \
@@ -1915,12 +1649,12 @@ Chromeの起動前に、ダウンロード先がstagingを指すことに加え�
 （Track 11で既定を`v2`にした。それまでは`decision_v2.enabled`による併記のopt-inで、既定は`v1`）。
 `v2`は主判定がV2で、report・details・dashboard・recommendationsの判定がV2の結論になり、
 decision-evidenceを常に併記する。`v1`は従来の判定（allowanceモデル）で、decision-evidenceを
-書かない。`v1`はV2の既定化から最低3か月は選べる（§22.1）。速報モード（`--preview`）は
-どちらの版でもV1の一次判断のままで、このオプションと併用できない。
+書かない。判定の版の移行は §22 を参照。速報モード（`--preview`）は
+席に含まれる利用量を推定する方式で、`--decision-version` と併用できない。
 
 ## 17. 構造化issue
 
-最低限のcode:
+現在の入力検査や実行時の通知を示す。定義されているだけの語彙は発行条件と区別する。
 
 ### 入力
 
@@ -1946,8 +1680,6 @@ decision-evidenceを常に併記する。`v1`は従来の判定（allowanceモ�
 
 ### Identity
 
-- `IDENTITY_EMAIL_FALLBACK`
-- `IDENTITY_CONFLICT`
 - `GITHUB_MAPPING_MISSING`
 - `GITHUB_MAPPING_DUPLICATE`
 
@@ -1955,10 +1687,9 @@ decision-evidenceを常に併記する。`v1`は従来の判定（allowanceモ�
 
 - `SEAT_TYPE_UNKNOWN`
 - `UNASSIGNED_WITH_USAGE`
-- `SEAT_CHANGE_DETECTED`
-- `RECENT_SEAT_CHANGE`
-- `CREDIT_SETTING_UNKNOWN`
-- `ADMIN_SNAPSHOT_STALE`
+
+変更直後やクレジット設定不明の判定理由は §12.2 を参照。管理用 CSV は通常の入力検査に
+含めない（§7.4）。
 
 ### Browser issue
 
@@ -1977,7 +1708,6 @@ decision-evidenceを常に併記する。`v1`は従来の判定（allowanceモ�
 - `GH_ORG_NOT_ACCESSIBLE`
 - `GH_PERMISSION_INCOMPLETE`
 - `GH_RATE_LIMITED`
-- `GH_PARTIAL_RESULT`
 - `GH_COMMITS_MISSING`
 - `GITHUB_CONFIG_UNMATCHED`
 
@@ -1985,6 +1715,8 @@ decision-evidenceを常に併記する。`v1`は従来の判定（allowanceモ�
 一致しない場合のwarning。綴り違いはGitHubの検査がまるごと飛ぶ形で表に出ないため、
 有効にしたつもりの組織が黙って対象外になる。組織に属さないissueなのでscopeはorgではなく
 `config_org`を持つ。
+
+収集の未完了は CLI の出力とキャッシュの状態で分かる（§15.4）。
 
 `GH_COMMITS_MISSING`は、対象月のキャッシュがコミットを持たない（schema 1）ために行数の列を
 出せないことを、正式分析の実行時の出力で伝える通知（§15.7）。doctorの検査には足さない。
@@ -2021,7 +1753,12 @@ decision-evidenceを常に併記する。`v1`は従来の判定（allowanceモ�
 
 ## 18. マイクロステップ実装順序
 
-以下は原則として1 Step = 1 PRとする。Stepの途中で別Stepの実装を混ぜない。
+旧 Step の番号は参照用に残す。開発順と着手時期は[実装ステータス](./implementation-status.md)の
+冒頭を参照。
+
+正式分析と速報の組織別出力、横断サマリ、活用資料の一覧・出力条件・共有先は §6.2。
+正式分析の詳細資料と dashboard は、対応するスナップショットがそろうと月中の利用推移を表示する。
+現行の表示の読み方は[利用者向けリファレンス](../reference.md)を参照。
 
 ### Track 0: 実機Feasibility
 
@@ -2618,6 +2355,10 @@ CLI・ドキュメント
 
 #### Step 8D: dashboardの再設計
 
+組織別 dashboard では、名前欄にメールアドレスのローカル部を表示する。完全なアドレスは
+`title` 属性に含まれ、ドメインを含む検索に利用できる。Markdown のレポート、詳細資料、
+速報では完全なアドレスを表示する。
+
 v1.1.0で追加したStep。原設計には無い。§2.2は「既存のHTML全体を書き換えない」としているが、
 これは機能追加のついでに書き換えることを禁じる規則であり、再設計そのものを独立したStepに
 する限りは趣旨に反しない。product軸の掲載はStep 8Eへ分ける。
@@ -2910,6 +2651,9 @@ dashboardで読めるようにする。
 
 ### Track 3: シート変更履歴
 
+正式分析と速報では月中のメンバー変動を表示する。V2 は Step 9 の検出結果を使い、
+加入・シート変更の直後を保留する（§10・§12）。
+
 #### Step 9: SeatChangeEvent
 
 依存:
@@ -2939,81 +2683,24 @@ dashboardで読めるようにする。
 
 #### Step 10: seat-change-events.csv
 
-依存:
-
-- Step 9
-
-対象:
-
-- `src/seat_analyzer/report_v2.py`
-- `tests/test_cli.py`
-
-受け入れ条件:
-
-- changed_after/before
-- from/to
-- source
-- 同入力で決定的
-
-今回は行わない:
-
-- 評価
+変更の期間をたどる専用 CSV の案は見送り。直近の変更は §10 の検出と、
+正式分析・速報の月中のメンバー変動で確認できる。
 
 #### Step 11: decision snapshot保存
 
-依存:
-
-- Step 3
-
-対象:
-
-- `src/seat_analyzer/report_v2.py`
-- `tests/test_cli.py`
-
-実装:
-
-- V1 recommendationをhistoryへ保存
-- source manifest
-
-受け入れ条件:
-
-- source hashが同じなら同じpath
-- 異なるsourceなら別snapshot
-- 既存report不変
-
-今回は行わない:
-
-- V2
-- change matching
+過去の推奨を再現する控えの案は見送り。再現には本人の照合に加え、当時の単価・設定が
+必要になる。現行の判断の根拠は Step 19 の `decision-evidence` で読める。
 
 #### Step 12: 推奨と実変更の照合
 
-依存:
-
-- Step 10
-- Step 11
-
-対象:
-
-- `src/seat_analyzer/decision_audit.py`
-- `tests/test_decision_audit.py`
-
-実装:
-
-- latest pre-change snapshotを選択
-- matched/without/opposite/not-evaluable
-
-受け入れ条件:
-
-- 未来snapshotを使わない
-- 推奨なしを明示
-- exact change timeを捏造しない
-
-今回は行わない:
-
-- follow-up
+推奨と実際の変更の照合は見送り。変更日は観測間の範囲までしか分からず、人の合算需要と
+スペース別の変更では単位が異なる。現在の変更の検出は Step 9 と §10 を参照。
 
 ### Track 4: V2判定
+
+以下には判定根拠の併記までの初期実装を含む。主製品の条件は Track 11 で外し、現在は
+§12 の全製品の規則が正式分析の既定。管理用 CSV の読み取り処理は通常の CLI では使わない
+（§7.4・§7.5）。
 
 #### Step 13: V2 domain
 
@@ -3071,60 +2758,14 @@ dashboardで読めるようにする。
 
 #### Step 15: Upgrade rule
 
-依存:
-
-- Step 7
-- Step 9
-- Step 13
-- Step 14
-
-対象:
-
-- `src/seat_analyzer/decision_v2.py`
-- `tests/test_decision_v2.py`
-
-実装:
-
-- Standard→Premiumだけ
-
-受け入れ条件:
-
-- 1完全月で候補化可能
-- Code低・他product高はreview
-- partial monthはno decision
-- V1不変
-
-今回は行わない:
-
-- downgrade
-- credit提案
+初期の V2 は昇格候補に主製品の条件を使っていた。現在の昇格は §12.4・§12.6 の
+完全月数と追加クレジットの状態ごとの規則に従う。Track 11 で製品の分類を条件から外した。
 
 #### Step 16: Downgrade rule
 
-依存:
-
-- Step 9
-- Step 15
-
-対象:
-
-- `src/seat_analyzer/decision_v2.py`
-- `tests/test_decision_v2.py`
-
-実装:
-
-- Premium→Standardだけ
-
-受け入れ条件:
-
-- 2完全月必須
-- Code/total両方低い
-- recent changeはobserve
-- supplementary高はreview
-
-今回は行わない:
-
-- credit提案
+評価窓の完全月数は `decision_v2.downgrade.min_complete_months`（既定2）。
+初期の主製品の条件は Track 11 で外した。現在は評価窓の全完全月で全製品の需要と実課金を
+確認する（§12.5）。
 
 #### Step 17: Admin credit loader
 
@@ -3217,299 +2858,69 @@ dashboardで読めるようにする。
 
 #### Step 20: UsageInterval
 
-依存:
-
-- Step 7
-
-対象:
-
-- `src/seat_analyzer/usage_intervals.py`
-- `tests/test_usage_intervals.py`
-
-実装:
-
-- 累積snapshotの差分
-- 月替わり
-- daily rate
-
-受け入れ条件:
-
-- 同月差分
-- 月替わり非差分
-- 累積減少warning
-- mixed seat flag
-
-今回は行わない:
-
-- follow-up
+変更前後の任意期間の利用集計は見送り。同月の累積支出の差分は詳細資料で読める。
+既存の資料で読めない課金推移の候補は [BACKLOG](../BACKLOG.md) を参照。
 
 #### Step 21: 2週間評価
 
-依存:
-
-- Step 9
-- Step 20
-
-対象:
-
-- `src/seat_analyzer/decision_audit.py`
-- `tests/test_decision_audit.py`
-
-実装:
-
-- 14日窓だけ
-- coverage
-
-受け入れ条件:
-
-- coverage 60%未満はnot evaluable
-- mixed interval除外
-- Code/total/billed rate
-
-今回は行わない:
-
-- 4/8週
-- GitHub
+変更後の最初の2週間の増減を評価する案は見送り。休暇や業務量の影響は短期の観測から
+分離しにくい。月中の推移は詳細資料で確認できる。
 
 #### Step 22: 4週間評価
 
-依存:
-
-- Step 21
-
-対象:
-
-- `src/seat_analyzer/decision_audit.py`
-- `tests/test_decision_audit.py`
-
-実装:
-
-- 28日窓
-
-受け入れ条件:
-
-- 2週結果不変
-- 28日coverage
-
-今回は行わない:
-
-- 8週
+変更後の4週間の評価は見送り。28日間は暦月とずれ、正式分析に加えて別の観測日を
+維持する必要がある。比較には正式分析の月別の需要と実課金を使う。
 
 #### Step 23: 8週間評価
 
-依存:
-
-- Step 22
-
-対象:
-
-- `src/seat_analyzer/decision_audit.py`
-- `tests/test_decision_audit.py`
-
-実装:
-
-- 56日窓
-
-受け入れ条件:
-
-- 2/4週結果不変
-- 56日coverage
+変更後の8週間の評価は見送り。56日分の観測中の再変更や主副の切り替えが比較に影響する。
+月別の需要・実課金と、副を継続する参考判断は §26.5 を参照。
 
 #### Step 24: review.md
 
-依存:
-
-- Step 12
-- Step 19
-- Step 23
-
-対象:
-
-- `src/seat_analyzer/report_v2.py`
-- `tests/test_cli.py`
-
-実装:
-
-- 推奨
-- 実変更
-- 一致・不一致
-- 2/4/8週
-
-受け入れ条件:
-
-- 事実と解釈を分離
-- 担当者個人を採点しない
-- データ不足を表示
-
-ここまでを最初の実用リリースとする。
+変更後の評価を独立した資料にまとめる案は見送り。推奨との照合と8週間の観測を要する。
+現行の担当者向け資料は `report` の推奨と考察、`decision-evidence` の判定根拠を
+備える（§6.2）。
 
 ### Track 6: Browser-assisted取得
 
+Step 25〜30 の旧方式は見送り。現行は専用 Chrome と拡張機能で公式 CSV を取得し、
+ログイン期限の確認と週次・月初の定期実行に対応する。領収書は指定時に取得する（§14）。
+
 #### Step 25: Download watcher基盤
 
-見送り（2026-10-07）: 方式変更のため実装しない。代替は Step 50〜51
-
-依存:
-
-- Step 0C成功
-
-対象:
-
-- `src/seat_analyzer/browser_collect.py`
-- `tests/test_browser_collect.py`
-
-実装:
-
-- download directory検証
-- 開始時snapshotとの差分検出
-- download完了までのsize安定待ち
-- Spend header判定
-
-受け入れ条件:
-
-- 通常分析はbrowserなしで動く
-- 既存ファイルを誤検出しない
-- 不明なCSVを無視する
-- 追加dependencyなし
-
-今回は行わない:
-
-- browser起動
-- `input/`への配置
+見送り（2026-10-07）。ダウンロード先を監視し、新しい CSV を見つける基盤の案は、
+専用 Chrome と拡張機能による方式に置き換えた（Step 50〜51・§14）。
 
 #### Step 26: Spend検出・配置
 
-見送り（2026-10-07）: 方式変更のため実装しない。代替は Step 50〜51
-
-依存:
-
-- Step 25
-
-対象:
-
-- `src/seat_analyzer/browser_collect.py`
-- `tests/test_browser_collect.py`
-
-実装:
-
-- 1組織
-- Spendだけ
-- 通常ブラウザを開く
-- 検出したSpend CSVを対象Organizationへコピー
-
-受け入れ条件:
-
-- download path
-- filename validation
-- timeout時の手動fallback案内
-- シート変更操作なし
-
-今回は行わない:
-
-- Members
-- Code Analytics
+見送り（2026-10-07）。監視先で支出レポートを識別して配置する案は、
+拡張機能の取得結果を検証して配置する方式に置き換えた（Step 50〜51・§14.3）。
 
 #### Step 27: Members検出・配置
 
-見送り（2026-10-07）: 方式変更のため実装しない。代替は Step 50〜51
-
-依存:
-
-- Step 26
-
-実装:
-
-- Membersだけ追加
-
-受け入れ条件:
-
-- Spend動作不変
-- snapshot filename
+見送り（2026-10-07）。監視先からメンバー一覧を識別して配置する案は、
+拡張機能の取得結果を検証して配置する方式に置き換えた（Step 50〜51・§14.3）。
 
 #### Step 28: Code Analytics検出・配置
 
-見送り（2026-10-07）: 方式変更のため実装しない。代替は Step 50〜51
-
-依存:
-
-- Step 27
-
-実装:
-
-- Code Analyticsだけ追加
-
-受け入れ条件:
-
-- Spend/Members動作不変
-- export不可ならwarning
+見送り（2026-10-07）。監視先から Claude Code analytics を識別して配置する案は、
+拡張機能の取得結果を検証して配置する方式に置き換えた（Step 50〜51・§14.3）。
 
 #### Step 29: Collection manifest
 
-見送り（2026-10-07）: 方式変更のため実装しない。代替は Step 50〜51
-
-依存:
-
-- Step 28
-
-実装:
-
-- SHA-256
-- idempotence
-- manifest
-
-受け入れ条件:
-
-- 重複配置なし
-- 部分失敗を記録
+見送り（2026-10-07）。監視先を基に取得・配置結果を記録する案は、
+拡張機能の実行ごとの manifest に置き換えた（Step 50〜51・§14.3）。
 
 #### Step 30: collect CLI
 
-見送り（2026-10-07）: 方式変更のため実装しない。代替は Step 50〜51
-
-依存:
-
-- Step 29
-
-対象:
-
-- `src/seat_analyzer/cli.py`
-- `tests/test_cli.py`
-
-実装:
-
-- `collect --source browser`
-
-受け入れ条件:
-
-- browser失敗で分析を壊さない
-- 手動fallback案内
+見送り（2026-10-07）。ダウンロード先の監視を CLI で制御する案は、
+拡張機能と `collect --source claude` に置き換えた（Step 50〜51・§14）。
 
 #### Step 31: Admin credit入力補助
 
-依存:
-
-- Step 17
-- Step 51
-
-実装:
-
-- Membersから入力用templateを生成する
-- 利用者が明示指定したCSVをcanonical admin users CSVへ変換する
-- credit値以外の管理画面情報を要求しない
-
-受け入れ条件:
-
-- read-only
-- 未入力値を不明として保持
-- 不明値を0にしない
-- 月次の追加手作業を5分以内に収める
-
-今回は行わない:
-
-- seat変更
-- credit変更
-- DOM取得
-- clipboardの自動読取
+追加クレジットの設定用 CSV を作る入力補助は見送り。原本を増やすと二重更新になる。
+上限は members-info とスペースの設定で管理する（§7.4・§7.5・§26.3）。
 
 #### Step 50: claude.aiエクスポート取得の土台（config・計画・検証・配置・--dry-run）
 
@@ -4063,7 +3474,8 @@ dashboardで読めるようにする。
 依存:
 
 - Step 5
-- Step 0A成功
+
+初期の認証確認は Step 0A を参照。
 
 対象:
 
@@ -4080,7 +3492,7 @@ dashboardで読めるようにする。
 受け入れ条件:
 
 - token非表示
-- scope不足をissue化
+- 判別できる権限の不足は検査結果に出す（§15.2）。
 
 今回は行わない:
 
@@ -4099,8 +3511,8 @@ dashboardで読めるようにする。
 
 実装:
 
-- 全repository
-- Archive/Fork/Template除外
+- 参照できるリポジトリを列挙する（§15.3）。
+- アーカイブ・フォーク・テンプレートは除く。
 
 受け入れ条件:
 
@@ -4205,109 +3617,46 @@ dashboardで読めるようにする。
 
 - referenceラベル
 - seat判定へ影響しない
-- GitHubなしでもreview成功
+- 任意の GitHub 入力がなくても通常の分析を実行できる
 
 #### Step 39: GitHub follow-up参考表示
 
-依存:
-
-- Step 23
-- Step 38
-
-対象:
-
-- `src/seat_analyzer/decision_audit.py`
-- `src/seat_analyzer/report_v2.py`
-- `tests/test_decision_audit.py`
-
-実装:
-
-- 変更前後PR数
-- lead time
-
-受け入れ条件:
-
-- 因果表現をしない
-- データ不足を明示
+席の変更前後で GitHub の成果を比べる案は見送り。マージ月と作業月のずれ、
+担当や PR 規模の違いを分けにくく、変更後の観測も要する。
+チームの月ごとの推移は §27 の活用資料で読める。
 
 ### Track 8: Billingと表示
 
+購入席の読み取り・比較と画面への統合は見送り。現在の dashboard は Step 8D・8E を参照。
+
 #### Step 40: 購入席loader
 
-依存:
+購入数の読み取りは見送り。管理用 CSV に時点を選ぶ処理はあるが、通常の分析には
+使わない（§7.4）。公式の入力で確認できる範囲は次の通り。
 
-- Step 17
-
-対象:
-
-- `src/seat_analyzer/admin_inputs.py`
-- `tests/test_admin_inputs.py`
-
-実装:
-
-- purchased seats
-- contract terms
-
-受け入れ条件:
-
-- assigned > purchased warning/error
-- Billingなしで分析継続
+メンバー一覧が示すのは各メンバーへのシートの割当状態である。「未割当」の人数から、
+購入済みで使われていない席数は求められない。支出レポートとメンバー一覧だけでは、
+割当時点と同じ時点の購入数を確定できず、一時的な差から継続的な余剰や削減可能額も
+判断できない。購入席との照合、空き席の表示、これらを含む dashboard への統合は対象外。
+領収書は指定された PDF の取得に限り、内容は解析しない。
 
 #### Step 41: 割当と購入の分離
 
-依存:
-
-- Step 40
-
-対象:
-
-- `src/seat_analyzer/report_v2.py`
-- `tests/test_cli.py`
-
-実装:
-
-- assigned
-- purchased
-- unassigned purchased
-
-受け入れ条件:
-
-- 再配置をcash savingと表示しない
-- 不明は`NA`
+購入数と割当数を比べる案は見送り。比較には同じ時点・スペース・席種の購入数と割当数が
+必要で、一時的な差は継続的な余剰を示さない。メンバーの割当状態は §7.2、制約は Step 40 を参照。
 
 #### Step 42: Dashboard統合
 
-依存:
-
-- Step 8D
-- Step 8E
-- Step 24
-- Step 38
-- Step 41
-
-対象:
-
-- `src/seat_analyzer/report.py`
-- `tests/test_cli.py`
-
-実装:
-
-- review summary
-- Code usage（Step 8Eで追加済みの表示を維持する。ここで作り直さない）
-- GitHub reference
-- Billing
-
-受け入れ条件:
-
-- 既存8列を増やさない
-- 別section/tab
-- 横スクロールなし
-- 任意入力なしでも崩れない
+購入席・変更後評価・GitHub を dashboard に統合する案は見送り。購入席の制約は Step 40、
+変更後評価の扱いは Step 24 を参照。GitHub の参考値と現行 dashboard の共有範囲は §6.2、
+製品別の表示は Step 8E に示す。
 
 ### Track 9: 複数workspace
 
-仕様は§26。Phase 1（Step 43〜48）で運用に必要な全部を出し、Phase 2（Step 49）は
-週次スナップショットが両workspaceで揃ってから着手する。
+スペース別の観測、主への需要の合算、副の固定席、切り替えの観測は §26 を参照。
+
+仕様は§26。Phase 1（Step 43〜48）で運用に必要な全部を出し、
+Phase 2（Step 49）で主と副の切り替えの観測を足した。
 
 #### Step 43: workspaceの発見と設定
 
@@ -4548,7 +3897,7 @@ dashboardで読めるようにする。
 依存:
 
 - Step 48
-- 両workspaceの週次エクスポートが同じ日に揃っていること
+- 主と副で、月初からの観測の終了日が2回以上一致する入力（§26.10）
 
 対象:
 
@@ -4592,27 +3941,9 @@ dashboardで読めるようにする。
 
 ### Track 10: Claude Code の習熟度の時系列
 
-仕様は§27。読者は CTO と開発責任者で、組織の担当者へ共有する成果物とは別に出す。見る単位は
-チーム・部署と組織全体の月ごとの変化が主で、人ごとの値は参考として添える。Step 57・73 は
-調査（コードを変えない）。実装の順は次のとおりで、節の並び（番号順）とは違う。
-
-1. Step 58〜59: GitHub のコミット単位の帰属
-2. Step 62: 人 × 月の表（claude.ai のエクスポートと GitHub の列）
-3. Step 72: チーム × 月の表
-4. Step 65: レポート（HTML）
-5. Step 73: コミットの共著の印の調査
-6. Step 64: 管轄外の検知
-7. Step 75: 作者が Claude のコミットを PR の作成者へ帰属させる
-8. Step 60〜61: OpenTelemetry の取得と網羅率
-9. Step 71: 表に OpenTelemetry の列を足す
-
-表・レポート・管轄外の検知は OpenTelemetry に依存せず、GitHub 分析を有効にした組織なら
-どこでも出せる（GitHub 分析の無い組織でも、GitHub の列が空欄の表とレポートを出せる）。
-OpenTelemetry に依存するのは Step 60・61・71。どの Step で止めても手前までが動く。
-Step 63（段階）は保留で、OpenTelemetry の列が入った後に要否を決める（§27.6）。
-Step 74（コミットの共著の印の指標）は見送った。
-後続候補（番号は着手時に振る）: メトリクス由来の値、リポジトリ属性による管轄外の内訳、
-コミット SHA による PR とセッションの結合、週次の粒度（§27.10）。
+活用と開発成果の時系列資料は §27 を参照。習熟の段階の保留条件は §27.6、
+作者が Claude のコミットの帰属は Step 75 と §15.7 に示す。どれかの製品を使った人の割合は
+追加予定で、現行の主製品の利用率は §27.8 を参照。
 
 #### Step 57: BigQuery の実態確認（調査）
 
@@ -4844,35 +4175,7 @@ Step 74（コミットの共著の印の指標）は見送った。
 
 #### Step 63: 習熟の段階
 
-保留。段階は人を軸にした見方なので、OpenTelemetry の列が入った後に要否を決める（§27.6）。
-以下は着手するときの案。
-
-依存:
-
-- Step 71
-
-対象:
-
-- `src/seat_analyzer/adoption.py`
-- `src/seat_analyzer/default-config.yaml`（`adoption.stages`）
-- `src/seat_analyzer/report/adoption_csv.py`
-- `tests/test_adoption.py`
-- `docs/reference.md`
-
-実装:
-
-- §27.6。実データの分布を見てから既定の閾値を決める（決め方は検証記録へ一般化して残す）。
-  OpenTelemetry を設定していない組織での`自律`・`高度`の扱いもここで決める
-
-受け入れ条件:
-
-- 段階はルールだけで再現できる（合成スコアを作らない）
-- 網羅率の状態が`low`・`missing`・`unknown`の人 × 月は`不明`
-- 組織行に段階ごとの人数と前月からの遷移
-
-今回は行わない:
-
-- dashboard
+習熟の段階は保留。案と見直す条件は §27.6 を参照。
 
 #### Step 64: 管轄外の検知
 
@@ -5123,6 +4426,8 @@ Step 74（コミットの共著の印の指標）は見送った。
 - 出すなら、割合の分子と分母を列に持ち、印のある人の数を並べる。集まりどうしの比較には
   使わず、同じ集まりの月ごとの変化として読む
 
+作者の login が Claude の場合の帰属は Step 75 と §15.7 を参照。
+
 #### Step 75: 作者が Claude のコミットを PR の作成者へ帰属させる
 
 依存:
@@ -5159,13 +4464,8 @@ Step 74（コミットの共著の印の指標）は見送った。
 
 ### Track 11: V2判定の既定化
 
-仕様は§12（分類軸を外した形で書いてある）・§16.2・§21・§22・§26.9。シートの判定を全productの
-需要で行い（§3.5・§9.3）、V2の結論をreport・details・dashboard・recommendationsに出す。
-Step 66〜69は既定を`v1`のままmainへ入れ（Step 69まではV2の結論を主成果物へ出す経路がCLIに
-無く、Step 69でも`v2`を選んだ実行だけが変わる）、Step 70で既定を`v2`へ切り替える。V1は
-`--decision-version v1`で最低3か月選べる（§22.1）。速報（`--preview`）はこのTrackでは触らない
-（一次判断はallowanceモデルのまま）。後続候補（番号は着手時に振る）: 速報の一次判断を方針線へ
-置き換える、V1を撤去する（§22.1）。
+Step 66〜70 で、全製品の需要を使う V2 の結論を正式分析の成果物へ反映し、v1.5.0 で
+既定にした。現行の判定は §12・§26.9、速報の変更と V1 の提供終了は §22 を参照。
 
 #### Step 66: シート判定から分類軸（Code）を外す
 
@@ -5468,97 +4768,52 @@ Step 66〜69は既定を`v1`のままmainへ入れ（Step 69まではV2の結論
 - 設定例・手順に`decision_v2.enabled`・`min_code_demand_usd`・`max_code_demand_usd`が残らず、
   移行の節にその3つが削除したキーとして書いてある
 
-今回は行わない:
-
-- V1の撤去（既定化から最低3か月後。allowance・上限フラグ・付与候補の旧実装の削除と、速報の
-  一次判断の置き換えを含む）
+速報の変更と V1 の提供終了は §22 を参照。
 
 ## 19. Milestone
 
 ### Milestone A: Core data
 
-Step 1〜8（8F・8G・8E・8Dを含む。この4つはこの順で行う）
-
-- stable IDの準備
-- Data Doctor
-- Code/全product分離
-- 統計参考値の掲載
-- report.mdの考察メイン化とdetails.mdの分離
-- dashboardの再設計とproduct軸の掲載
+入力検査、利用の可視化と資料の分割、dashboard を利用できる（Track 1・2）。
+現行の製品分類と警告は §9.1・§9.4。
 
 ### Milestone B: Independent audit
 
-Step 9〜24
-
-- シート変更履歴
-- V2非対称判定
-- credit比較
-- 2/4/8週評価
-- review.md
-
-ここで実用開始する。
+加入・変更の検出（Step 9）と判定根拠（Step 19）がそろい、Track 11 で正式分析の既定に
+反映した。専用履歴や変更後評価は §18 の見送り項目を参照。
 
 ### Milestone C: Collection automation
 
-Step 31・50〜54
-
-- 専用プロファイルのChromeと同梱拡張機能
-- 公式のエクスポートCSV
-- 2モード（当月・前月）
-- ログインセッションの確認（`--check-login`）
-- credit入力補助
+公式 CSV の取得と期限確認は §14・Step 50〜55、macOS の定期実行は §14.5。
+領収書は取得の土台と拡張機能・`collect --source receipt` がそろった Step 79 から
+指定時に取得できる（§14.6）。
 
 ### Milestone D: GitHub reference
 
-Step 32〜39
-
-- Organization自動発見
-- PR数
-- lead time
+GitHub の月別 PR 参考値は Step 38、コミットの保存・作者別集計と帰属の補正は
+Step 58・59・75。組織別 CSV と開発責任者向けの時系列資料の条件は §6.2。
 
 ### Milestone E: Billing and UI
 
-Step 40〜42
-
-- 購入席
-- 割当との分離
-- Dashboard
+購入席の比較と画面への統合は §18 の Step 40〜42 を参照。現行の dashboard は Step 8D・8E で提供。
 
 ### Milestone F: Multi-workspace
 
-Step 43〜49
-
-- workspaceの入れ子レイアウト
-- アカウント層と人の層の2層集計（利活用は合算・副の活用は分けて見る）
-- 副の払い出し判定・継続判定・複数アカウント保有者の実課金
-- V2の合算
-- 切替の観測（Phase 2）
+正式分析・速報・入力検査は v1.3.0 から利用できる。切り替えの観測（Step 49）には
+主副で観測日がそろう入力が要る（§26.7）。
 
 ### Milestone G: Maturity
 
-Step 57〜65・71〜73・75
-
-- GitHub のコミット単位の帰属
-- 人 × 月の表・チーム × 月の表・レポート
-- 作者が Claude のコミットの帰属
-- 管轄外の検知
-- OpenTelemetry（BigQuery）の取得と網羅率、表への列の追加
-- 習熟の段階（保留）
+人別とチーム別の表および HTML を利用できる（§27.8）。管轄外の検知と
+OpenTelemetry の取得・網羅率・使い方は追加分（§27.3〜27.7）。
+どれかの製品を使った人の割合は提供時に集計表と HTML に加える。
 
 ### Milestone H: V2 default
 
-Step 66〜70
+正式分析は v1.5.0 で V2 が既定になった。新しい速報の利用開始と V1 の提供終了は同じ版（§22）。
+着手時期は[実装ステータス](./implementation-status.md)冒頭を参照。
 
-- シート判定から分類軸（Code）を外す
-- V2 の結論を写す処理（apply）・表示の版対応・CLI の結線
-- 既定を V2 へ（V1 は `--decision-version v1` で最低 3 か月）
 
-### Future
-
-- OpenTelemetry のメトリクス由来の値、コミット SHA による結合、週次の粒度（§27.10）
-- Jira
-- CI/CD
-- DORA
 
 ## 20. テスト戦略
 
@@ -5577,25 +4832,15 @@ uv run pytest
 
 ### 20.2 必須不変条件
 
-- `--decision-version v1`の判定と成果物は、V2導入（Track 4）・既定化（Track 11）の前後で
-  変わらない。判定窓による保留（§26.4）は別
-- partial monthから変更推奨を出さない
-- upgradeは1完全月で候補になり得る
-- downgradeは2完全月未満で候補にならない
-- 需要の中身（product）をシート判定の条件にしない（Track 11以降）
-- シート変更eventは重複しない
-- 未来の推奨を過去変更へ照合しない
-- follow-up coverage不足はnot evaluable
-- GitHubなしでも分析できる
-- browserなしでも分析できる
-- GitHub本文・コードを保存しない
-- browser-assisted取得が押す操作は§14.2・§14.6に挙げたものだけ（シート・credit・プラン・支払いの
-  設定変更を行わない）
-- 不明値を0として扱わない
-- OpenTelemetryなしでも分析できる
-- テレメトリが届いていない人を未使用と扱わない（網羅率で区別する）
-- 習熟の段階は合成スコアではなく、configのルールで再現できる
-- 行数の帰属はPRの作成者ではなくコミットの作者
+- V1 の明示指定が使える版では、V1 の判定と成果物の互換性を確認する。
+- 部分月からシート変更を推奨しない。必要な完全月数（昇格は既定1、降格は既定2）と、
+  追加クレジットが無効な Standard の連続月条件を分ける（§12）。
+- シート判定の需要に全製品を含める。加入・変更のイベントを重複させない。
+- GitHub・OpenTelemetry・ブラウザーを使わずに分析できる。
+- GitHub の本文・コードを保存しない。作者への帰属と例外は §15.7 に従う。
+- 管理画面の操作は §14.2・§14.6 の範囲とする。シート・クレジット・プラン・支払いの設定は変更しない。
+- 欠測はゼロと区別する。実課金の集計は、列が無い場合と欠けた値を 0 として扱う（§7.1）。
+- テレメトリが届いていない利用者は網羅率で区別する（§27.4）。
 
 ### 20.3 Security
 
@@ -5609,7 +4854,7 @@ uv run pytest
 
 ## 21. Config
 
-追加例:
+差分設定の例。実際に取得する際は接続先と組織 UUID を置き換える。
 
 ```yaml
 organizations:
@@ -5672,22 +4917,13 @@ decision:
 decision_v2:
   premium_justification_usd: 450.0
   upgrade:
-    min_complete_months: 1
+    min_complete_months: 1     # 昇格に必要な完全月数
   downgrade:
-    min_complete_months: 2
+    min_complete_months: 2     # 降格に必要な完全月数
   recent_seat_change_days: 28
   observed_billing_margin_usd: 20.0
 
-follow_up:
-  horizons_days: [14, 28, 56]
-  min_coverage_ratio: 0.60
-
 github:
-  initial_lookback_days: 90
-  exclude_archived: true
-  exclude_forks: true
-  exclude_templates: true
-  repository_denylist: []
   large_commit_lines: 5000                  # これを超える追加行のコミットは上限つき合計から外す（§15.7）
   commit_lookback_months: 3                 # 月をまたぐ重複を除くために読む、前の月のキャッシュの数（§15.7）
 
@@ -5707,12 +4943,11 @@ otel:
 adoption:
   enabled: false                            # 人×月・チーム×月の表とレポート（§27.8）。既定は不活性
   outside_org_min_lines: 1000               # 管轄外の検知の行数の下限（§27.7）。1以上の整数
-  stages: {}                                # 段階のルール（§27.6）。Step 63（保留）で決める
 ```
 
-新しいセクションはすべて省略可能とする。`decision.version`の既定は`v2`（Track 11以降。
-`decision_v2.enabled`はTrack 11で廃止し、書いてあればロード時エラー）。それ以外の新しい
-セクションの既定は不活性。
+差分設定では、変更しないキーを省略できる。`decision.version`の既定は`v2`（Track 11以降。
+`decision_v2.enabled`はTrack 11で廃止し、書いてあればロード時エラー）。
+GitHub・OpenTelemetry の取得先は組織ごとに設定し、活用資料は別に有効化する。
 
 `claude_export.profiles_dir`・`staging_dir`の相対パスは、`paths`と同じくそれを書いた設定
 ファイルの置き場所が基準になる（`~`は展開し、絶対パスはそのまま使う）。パッケージの既定
@@ -5724,76 +4959,58 @@ adoption:
 
 ### 22.1 V1/V2並行
 
-1. V1をdefaultのまま維持
-2. V2 evidenceだけ追加（Step 19）
-3. 複数月並行出力
-4. 差異をreview
-5. V2 ruleを調整（Step 66: 分類軸を外す）
-6. 明示承認後にdefaultをV2へ変更（Step 67〜70。Step 70で既定を`v2`にした・2026-11-10）
-7. V1を最低3か月残す（`--decision-version v1`・`decision.version: v1`）
+Step 19 で V2 の判定根拠を併記し、Step 66〜70 で全製品の判定に移行して V2 を既定にした。
 
-V1のallowanceモデルに依存する出力（込み枠推定の3scenario、⚠️上限到達疑い、追加クレジットの
-付与候補、感度分析）は、`v2`では出さず、方針線に基づく判定・理由・`ENABLE_WITH_CAP`の付与候補に
-置き換わる（§18 Track 11）。`v1`を指定した実行は従来の成果物だけを出し、decision-evidenceを
-書かない。
+正式分析は v1.5.0 から V2 が既定。現在は `--decision-version v1` または
+`decision.version: v1` で V1 も指定できる。速報の一次判断は席に含まれる利用量を推定する方式。
 
-V1の撤去は既定化から最低3か月後の別Step（番号は着手時に振る）。allowanceの設定・上限フラグ・
-付与候補の旧実装の削除と、速報の一次判断（allowanceモデル）の方針線への置き換えを含む。
+速報では月末需要の見込みを V2 と共通の方針線で示す予定。速報は月途中の見通しに限り、
+シート変更の判断は正式分析で行う。同じリリースで V1 と、V1 に固有の込み枠推定・
+上限到達疑い・出力を廃止する。実課金や追加クレジット上限の観測、V2 の上限つき付与候補と
+設定確認は残る。着手時期は[実装ステータス](./implementation-status.md)の冒頭を参照。
 
 ### 22.2 Rollback
 
-- `--decision-version v1`
-- `decision.version: v1`
-- browser機能を無効化
-- GitHub入力を無視
-- 新出力を削除しても既存分析は動く
+現行版で V1 を指定すると、込み枠を推定する旧方式で正式分析を行う。
+`decision-evidence` の出力は V2 の正式分析に限る。
 
 ### 22.3 Read-only
 
-通常の`analyze`と`review`は`input/`を変更しない。
-
-入力を変更するのは明示的な`collect`だけとする。
+通常の `analyze` は入力を変更しない。入力ディレクトリや設定の初期作成は
+`init`・`init-org`、取得・配置は明示的な `collect` で行う。
 
 ## 23. リリース条件
 
 ### Core review
 
-- Step 1〜24完了
-- 全既存テスト成功
-- V1回帰成功
-- upgrade/downgradeの非対称条件成功
-- シート変更の自動検出成功
-- 2/4/8週coverage成功
-- reviewが担当者個人を採点しない
+- 完全月数、加入・変更直後の保留、全製品の需要、実課金と上限の状態を §12 の規則で評価できる。
+- 判定と担当者向け各資料の結論が一致する。速報の一次判断は見通しとして正式分析の結論と区別する。
 
 ### Browser-assisted collection release
 
-- Step 50〜54完了
-- 3回連続で全スペースのCSV取得に成功
-- ログイン期限切れを安全に扱える
-- シート・credit変更操作が存在しない
-- 手動フォールバックが動く
+- 当初は公式 CSV の連続取得を確認した。現行の変更では、許された操作、期限切れ時の扱いと
+  手動への切り替えを確認する（§14.2〜14.4）。
+- 定期実行は取得可能な時期と対象（§14.5）、領収書は指定時の PDF の取得と配置（§14.6）を確認する。
+- 取り違え対策では保存先と取得対象、応答待ち対策では上限、記録、後続の処理を確認する。
 
 ### GitHub integration release
 
-- Step 0A成功
-- Organization全体を自動発見
-- permission coverage表示
-- metadataだけを保存
-- rate limit時に部分結果を明示
+- 参照可能な範囲と対象外の種類を示し、上限による停止と未完了区間を区別する（§15.2〜15.4）。
+- 読み取り専用とし、本文やコードを保存しない。完了した区間から再開でき、月をまたぐ
+  コミットの重複を除く（§15.7）。
 
 ### Multi-workspace release（v1.3.0）
 
-- Step 43〜48完了
-- 単一workspaceの全goldenが不変
-- `workspaces`を1つだけ書いた組織が従来レイアウトとバイト一致
-- 2 workspaceの合成組織で`init-org` → `analyze` → `doctor`が通る
-- 実データで主workspaceの各アカウント行が単独実行と一致
+- v1.3.0 では複数スペースの正式分析・速報・入力検査を提供した（Step 43〜48）。
+- 同じ版・判定条件で単一スペースの出力と比較し、主への合算、副の固定席、欠けの扱いを
+  確認する（§26）。
+- 切り替えの観測は、主副で比較できる観測日と対象者がそろう条件を別に確認する（Step 49）。
 
 ### Maturity release
 
-- Step 57〜62・64・65・71〜73・75完了（Step 63 は保留・Step 74 は見送り）
-- `otel`も`adoption.enabled`も無い組織の全goldenが不変
+- 習熟の段階と共著の印は活用資料の提供範囲から外す（Step 63・74）。
+- 任意設定を使わない場合も通常の出力を確認する。どれかの製品を使った人の割合を提供するときは、
+  GitHub・OpenTelemetry が無い場合も確認する。
 - OpenTelemetry cacheと§27の成果物に禁止フィールド（§7.7・§27.9）が無い
 - 網羅率の状態が`low`・`missing`・`unknown`の人×月はOpenTelemetryの件数の列が空欄になる
   （網羅率の状態の列は残る）
@@ -5816,7 +5033,7 @@ docs/roadmap/implementation-design.md の「Step N: <名称>」だけを実装�
 制約:
 - 次のStepを先行実装しない
 - production codeは原則1〜3ファイル
-- V1の出力・判定を変更しない
+- 提供中の版の判定・成果物の互換性を確認する（§20.2）
 - 実データを参照しない
 - コミットしない
 
@@ -5837,32 +5054,36 @@ docs/roadmap/implementation-design.md の「Step N: <名称>」だけを実装�
 
 ### OpenTelemetry
 
-Track 10（§27）で着手した。前提（端末設定の配布・収集endpoint・セキュリティ合意・小規模pilot）は
-利用側の組織で整っていることをStep 57で確かめる。残る拡張は§27.10。
+イベントの形式の確認、取得、網羅率と表への追加は Track 10 で提供した（§27）。
+端末の設定の配布、収集の受け口、セキュリティの合意は、利用側の組織の前提。
+残る拡張は §27.10。
 
 ### Jira・CI/CD
 
-使用基盤、権限、正準IDを確認してから別Trackを追加する。
+Jira・CI/CD・DORA・障害情報の連携は見送り。チケットから提供までの時間、品質、
+デプロイ頻度や復旧の推移には、別の権限・識別子・イベント定義が要る。現行の PR と利用の値からは
+推定できない。具体的な改善対象と利用基盤が決まった場合に検討する。
 
 ### Enterprise
 
-Teamの公式CSV・管理画面で不足が明確になった場合にのみ検討する。
+Team を対象とし、提供プランの異なる Enterprise の Analytics API は範囲外。
+Team では Admin API キーを前提にできない。
 
 ### 取得の定期実行
 
-`collect --source claude`の定期実行（日次・週次）と、その前提になるログインセッションの期限の
-確認（Step 52）。
+公式 CSV の毎日の定期取得は見送り。ログインや取得失敗への対応頻度が増える一方、
+月次のシート判断で日々の値を使う用途は定義していない。
 
 ## 26. 複数workspace
 
 同一の組織が複数のTeamスペース（claude.ai上では別のorganization）を運用する場合の仕様。
-実装順はTrack 9（§18）。
+機能別の記録は Track 9（§18）を参照。
 
 ### 26.1 背景と前提
 
 - 用途: 同じ人が各スペースに1アカウントずつ持ち、片方の利用上限（5時間・1週）に当たったら
   もう片方を使う構成で、副スペースのシートの需要と追加費用を比較し、払い出し・継続の判断を
-  支援する。承認者は導入先の運用に委ねる
+  支援する。
 - 公式の前提: 1つのClaudeアカウント（同じメール）は複数のTeam組織に所属でき、利用上限は
   メンバー単位でorganizationごとに持つ。利用量はStandardがProの1.25倍、Premiumが6.25倍で、
   容量あたりの単価は両シートで同じ。したがってこの運用の経済的な意味は「容量を$125刻みで
@@ -5902,10 +5123,7 @@ input/<組織名>/
 
 - `primary`: 主workspace。ちょうど1つを`true`にする
 - `label`: レポートの表示名。省略時はディレクトリ名
-- `fixed_seat`: このworkspaceで払い出すシート種別が運用方針として固定されている場合に書く
-  （`standard` / `premium`）。書いたworkspaceのアカウントはV1のシート損益分岐判定の対象外
-  （ステータス「対象外（固定シート）」）になり、人の層の継続判定（§26.5）だけが働く。
-  書かなければ従来どおりV1判定
+- `fixed_seat`: 運用方針で固定する席種（`standard` / `premium`）。
 - `credit_limit_default_usd`: そのworkspaceのアカウントの追加クレジット上限κの既定。主は
   従来どおりmembers-infoの列を読み、既定値は列が空欄のときだけ使う。副は列を読まず既定値を
   使う（列は主の設定だから）。無ければ不明
@@ -5915,9 +5133,12 @@ input/<組織名>/
 実課金閾値と継続判定の需要閾値の両方）を置ける。省略時は副の`fixed_seat`の価格（無ければ
 Premiumの価格）。
 
-κの解決は「アカウント→κ」の1関数に閉じる。副スペースでも人ごとに上限が違う運用になったら、
-`<workspace>/members-info.csv`（emailと追加クレジット上限の列だけ）で上書きできるようにする。
-この拡張で呼び出し側が変わらない形にしておくが、今回は実装しない。
+`fixed_seat` は席種の固定を指定する。正式分析の既定の V2 では、主の有料席は
+固定指定がなければ席種を判定し、固定なら対象外とする。副の有料席は固定指定があれば固定席、
+なければ副スペースとして、いずれも席種の判定から外す。未割当・席種不明は区別する。
+副の払い出し・継続は §26.5 の参考判断である。
+
+V1 を指定した場合、固定されていない有料席は各スペースで旧方式のシート判定を行う。
 
 ### 26.4 集計の2層
 
@@ -5942,7 +5163,8 @@ Premiumの価格）。
     方向）の需要を全workspaceの合算に置き換えて判定する。履歴の各月も合算する。実課金・κ・
     現シート・シート変更eventは主のもの（主シートの費用と設定だから）。推奨表の需要列は
     合算値で、主のみの需要は人の表と details に出す
-  - 副の行は`fixed_seat`があれば対象外。無ければ従来どおり副単独の需要で判定する
+  - 副の行は`fixed_seat`があれば対象外。無ければ、V1 では副単独の需要で判定する。
+    既定の V2 は副の席を判定しない（§26.3・§26.9）
   - E分布・上限到達・月中差分・メンバー変動・Claude Code活動・実課金の整合性警告は
     アカウント固有の量なのでアカウントごと
   - 1アカウントの人は合算＝単独なので、単一workspaceの組織は何も変わらない
@@ -5954,42 +5176,43 @@ Premiumの価格）。
 
 ### 26.5 人の層の判定
 
-参考セクションとして出し、V1の主判定（変更推奨）は変えない。判断したい仮説は2つ。
+払い出し・継続は参考セクションに表示する。正式分析のシート判定は §26.9 を参照。
+判断したい仮説は2つ。
 
 - (1) 副を持たない人に副を払い出すべきか（主のシートを使い切っていて、副を足せばさらに
   仕事が進むか）
 - (2) 副を持つ人が副を十分に活用しておらず、1アカウント運用へ戻すべきか
 
-副を持つ＝副workspaceにシートのあるアカウント（Standard / Premium、spendにだけ現れる不明を含む）を
-持つこと。未割当（管理者）は副を持たない扱いにする（需要の合算には含める）。
+副を持つ人には、副の Standard・Premium と、支出にだけ現れる席種不明のアカウントを
+持つ人を含む。未割当は払い出し・継続の判定では副の席として扱わず、需要の合算には含める。
 
-共通の物差し: 追加クレジットはAPI等価単価で課金される（実課金行がtokens×単価と一致する
-ことは確認済み）。したがって副アカウントの需要（API換算USD）は、同じ利用を副なしで追加
-クレジットで賄った場合の課金額に等しい。副のシート料との比較がそのまま損益分岐になり、
-両方向の判定に同じ閾値`secondary_breakeven_usd`（既定＝副の`fixed_seat`の価格）を使う。
-Premiumシートの込み容量は非公開で「容量の何%を使ったか」は測れないので、活用の度合いは
-この金額で測る。
+副を払い出す判断には主の実課金、継続の判断には副の需要を使う。比較額は
+`secondary_breakeven_usd` の設定値で、省略時は副の固定席の価格、固定指定がなければ
+Premium の価格となる。副の需要は、主だけに戻した場合の実課金を確定するものではない。
+戻す候補の削減見込みは、席料を求められる場合に副の席料から副の需要を引いた参考額である。
+Premium シートの込み容量は非公開で「容量の何%を使ったか」は測れないので、
+副の活用の度合いは需要の金額で測る。
+
+上限到達は主の実課金と設定した有限上限の近さから判定する。副の需要が主の設定上限を
+超えた月も、作業の停止や席の追加による効果までは分からない。
+
 連続月数・完全月数は、対象月から暦で連続し、その workspace で全月そろった月だけを数える
 （欠月・部分月で途切れる）。
 
-1. 払い出し判定（副を持たない人。主のシートが副の`fixed_seat`と同じ種別で、主のκが有効な
-   場合）
-   - 候補: 対象月に主の追加クレジット上限へ到達している（容量不足が確定しているので1か月で
-     足りる）、または主の実課金がbreakeven以上の月が`evaluation_months`連続（副の固定費より
-     多くをクレジットに払っている）
+1. 払い出し判定（主に有料席があり、副を持たない人）
+   - 候補: 対象月に主の追加クレジット上限へ到達している、または主の実課金が損益分岐以上の月が
+     `evaluation_months` 連続している
    - 観察: 候補に当たらず主の実課金が0より大きい（損益分岐未満の月がある、または損益分岐以上の
      月がまだ必要な連続月数に達していない）
-   - 不要: 主の実課金が0（込み枠で足りている。需要の大小は問わない）
+   - 不要: 主の実課金が0
    - 判断材料なし: 主の追加クレジットが無効、または有効かどうか分からない（κが未記入で実課金も
-     観測されていない。κが未記入でも実課金が観測されていれば有効として判定する）。どちらも実課金が
-     上限到達を語らない。主がStandardの人はV1の昇格判定が先
-   - 併記する材料: 月別の実課金・上限到達の有無・需要・Code比率・LoC（あれば）。「さらに
-     仕事が進むか」は、上限到達（作業が止まった事実）とCode主体の利用で読む
+     観測されていない。κが未記入でも実課金が観測されていれば有効として判定する）。
+     払い出しに使う席種（副の固定席、指定がなければ Premium）が主の席種と異なる場合も
+     「判断材料なし」
+   - 併記する材料: 月別の実課金・上限到達の有無・需要・Code比率・LoC（あれば）
 2. 継続判定（副にシートを持つ人）
-   - 継続: 副の需要がbreakeven以上（クレジットで賄うより安い）。副の需要が主のκを超える月は
-     「クレジットでは賄えなかった量」として明示する
-   - 戻す候補: 副の需要がbreakeven未満の完全月が`evaluation_months`連続。削減見込み＝副の
-     シート料−副の需要（戻した場合にクレジットへ回る分を差し引く）。副の需要が
+   - 継続: 副の需要がbreakeven以上。副の需要が主の有限上限を超えた月は参考情報として示す
+   - 戻す候補: 副の需要がbreakeven未満の完全月が`evaluation_months`連続。副の需要が
      `trend.idle_usd`未満なら「遊休」と併記する
    - データ蓄積待ち: 副を持ってからの完全月が`evaluation_months`に満たない（払い出した月は
      不完全月として数えない）
@@ -5998,9 +5221,8 @@ Premiumシートの込み容量は非公開で「容量の何%を使ったか」
    - 払い出した月は、その workspaceでspendに行がある月とmembersスナップショットに載った月の
      早い方とする。membersは対象月末に最も近いファイルが採用されるので、月末から離れた
      スナップショットは在籍の証拠にしない（完全月を少なく数える側に倒す）
-3. 複数アカウント保有者の実課金（事実の一覧）: 副を持ちながら主で実課金が発生した人。副に
-   切り替えずクレジットを使っている運用の逸脱か、両方の枠を使い切っている（さらに容量が要る）
-   かのどちらかで、月別の副の需要と並べて読む
+3. 複数アカウント保有者の実課金（事実の一覧）: 副を持ちながら主で実課金が発生した人について、
+   月別の主の実課金を副の需要と並べる
 
 判定は人ごとに月次で行い、ステータス（候補 / 観察 / 不要 / 判断材料なし / 継続 / 戻す候補 /
 データ蓄積待ち）と連続月数を出す。閾値をそのworkspaceのシート料から導くので、副が
@@ -6021,9 +5243,13 @@ Standardの運用でも同じ規則で動く。
 
 ### 26.7 出力
 
-組織ごとに1セットのまま。複数workspaceの組織（configの`workspaces`が2つ以上。副が未開始の
-月・`--allow-missing-workspace`の月も同じ形）だけ形が変わり、それ以外の組織の成果物は従来と
-バイト一致する。
+組織ごとに1セットのまま。複数workspaceの組織（configの`workspaces`が2つ以上。
+副が未開始の月・`--allow-missing-workspace`の月も同じ形）だけ形が変わり、
+それ以外の組織の成果物は従来とバイト一致する。
+
+詳細資料の E の分布は需要と実課金の観測値を比較する。`cost_basis: computed` で
+実課金が正の行を対象に、各スペース自身の API 換算需要からそのスペースの実課金を引いた値を
+示す。主副の合算値は使わない。席に含まれる一定の月間利用枠はこの値から確定できない。
 
 - 表の需要は2系統に分ける。判定系（全ユーザ・シート変更推奨・推奨一覧と判定サマリ・
   recommendations）は全アカウントを主→副の順に連結し、複数アカウント保有者の主の行の需要は
@@ -6106,6 +5332,8 @@ Standardの運用でも同じ規則で動く。
 
 ### 26.9 V2との関係
 
+正式分析の既定は V2。副に対する払い出し・継続は §26.5 の参考判断を使う。
+
 V2（decision-evidence）も§26.4の両軸に従う。複数アカウント保有者は主の行1本にし、
 `SubjectHistory`の需要（全product）を全workspaceの月別合算で組む。
 現シート・κ・実課金・シート変更event・加入の判定は主のもの。副の行はV2に持たない（副を
@@ -6126,14 +5354,15 @@ V2（decision-evidence）も§26.4の両軸に従う。複数アカウント保�
 
 ### 26.10 段階
 
-- Phase 1（Step 43〜48）: §26.2〜§26.9の全部。v1.3.0として出す
-- Phase 2（Step 49）: 切替の観測。両workspaceの週次エクスポートが同じ日に揃うことが前提
+- v1.3.0（Step 43〜48）で複数スペースの正式分析・速報・入力検査を提供した。
+- Step 49 の切り替えの観測には、月初からの観測の終了日が主副で2回以上一致することが必要。
+  同じ終了日のファイルが重複した時点は使わない。
 
 ## 27. Claude Code の習熟度の時系列
 
 Claude Code の活用とその変化を、チーム・部署と組織全体の月ごとの数値で追い、GitHub に
-マージされた成果と並べて見るための仕様。人ごとの値は参考として添える。実装順は Track 10
-（§18）。読者は CTO と開発責任者で、シートの判定には使わない。
+マージされた成果と並べて見るための仕様。人ごとの値は参考として添える。機能別の記録は
+Track 10（§18）を参照。読者は開発責任者で、シートの判定には使わない。
 
 ### 27.1 背景と前提
 
@@ -6149,22 +5378,23 @@ Claude Code の活用とその変化を、チーム・部署と組織全体の�
   OTel 関連の処理と警告から一切除外される（GitHub の`github_org`と同じゲート）
 - OTel の指標は単独では読まない。GitHub の成果の指標（§15）と同じ集まり・同じ月に並べ、
   成果が変化した月に、使い方がどう動いていたかを読む手がかりにする。OTel だけのレポートは
-  作らない。活用の度合いの変化も参考として読み、良し悪しを断定しない
+  作らない。活用の度合いの変化も参考として読み、良し悪しを断定しない。
+  GitHub と OpenTelemetry は個別に設定できる（§27.8）。
 - OTel は利用側の収集基盤（collector → BigQuery）に蓄積されている前提で、このツールは BigQuery を
   読むだけ。collector の設定・配布・保持はこのツールの範囲外
 - 対応する表の形は1つで、Cloud Logging のシンクでイベントを BigQuery へ入れたもの。1 行が
   1 イベントで、属性は`labels`の下の文字列として持ち（属性名の`.`は`_`になる）、`timestamp`の
   日付で分割されている。属性の列は、その属性を持つイベントが初めて届いたときに作られるので、
   Claude Code の版や収集の設定によって付かない属性は、列そのものが無いことがある（§27.3）。
-  別の形の表への対応は後続（§27.10）
-- 読むのはイベントだけで、メトリクス（`claude_code.*`の計数）は読まない。メトリクスの保存形式は
-  収集基盤ごとに違う（生の時系列・日次の集計など）ため、対応形式を決めてから足す。メトリクスに
-  しか無い値（Claude Code が作ったコミット・PR の数、稼働時間、Claude Code が消した行）は後続
-  （§27.10）
+- OpenTelemetry の取得対象は、Cloud Logging のシンクから BigQuery に出力した
+  所定の形式のイベント表。日次メトリクスや別形式の表は取得しない。PR・コミットの作成数と
+  GitHub のマージ数の比較は、数える範囲や期間の対応を確認するまで提供予定に含めない。
 - 測るのは参考値。因果を断定せず、個人ランキングを作らない（§15.6 と同じ）。評価の根拠には
   使わない
 
 ### 27.2 Config
+
+実際に取得する際は接続先と組織 UUID を置き換える。
 
 ```yaml
 organizations:
@@ -6174,7 +5404,7 @@ organizations:
         project: example-project
         dataset: claude_code_otel
         logs_table: logs
-      organization_ids: []
+      organization_ids: ["00000000-0000-4000-8000-000000000001"]
 otel:
   maximum_bytes_billed: 2000000000
   coverage_products: ["Claude Code", "Cowork"]
@@ -6183,7 +5413,6 @@ otel:
 adoption:
   enabled: false
   outside_org_min_lines: 1000
-  stages: {}
 ```
 
 - `organizations.<組織名>.otel`を書いた組織だけが OTel の対象。`project`・`dataset`・
@@ -6469,7 +5698,7 @@ OTel のイベントから数える値は次のとおり。人 × 月の表は�
 
 | 見るもの | 指標 | 出し方 |
 |---|---|---|
-| 広がり | シートを持つ人の数・Claude Code を使った人の数 | その月に Claude Code のリクエストがあった人を数える |
+| 広がり | シートを持つ人の数・主製品を使った人の数 | その月に主製品のリクエストがあった人を数える |
 | 定着 | 3か月続けて使った人の数 | その月を含む、暦で連続する3か月とも使った人。3か月が表にそろわない月は空欄 |
 | 量 | Claude Code の需要の合計と中央値・Claude Code が加えた行の中央値 | 需要の中央値はシートを持つ人、加えた行の中央値は使った人で取る |
 | 成果 | GitHub の対象の人数・マージ行（上限つき）の合計・PR 数 | GitHub の対象は、GitHub ID が login の人 |
@@ -6539,8 +5768,8 @@ OTel のイベントから数える値は次のとおり。人 × 月の表は�
 
 ### 27.6 段階
 
-保留。段階は人を軸にした見方で、チームの変化を主に読む方針（§27.1）から外れるため、OTel の
-列が入った後に要否を決める。以下は着手するときの案。
+保留（Step 63）。段階は人を軸にした見方で、チームの変化を主に読む方針（§27.1）から外れる。
+段階の区別に必要な OpenTelemetry の入力を持つ組織が増えたときに見直す。以下は着手するときの案。
 
 1 人の 1 か月を次のどれかに分ける。ルールは`adoption.stages`に置き、既定は Step 63 で実データの
 分布を見てから決める。1 つの合成スコアにはしない（何が効いて動いたかが読めず、閾値の置き方に
@@ -6598,15 +5827,14 @@ Organization に成果が見えない人 × 月に印を付ける。該当した
 
 ### 27.8 表とレポート
 
-成果物は3つで、どれも`reports/summary/`に置く（組織の担当者へ共有する`reports/<org>/`には
-置かない。§6.2）。名前は`{種別}-{YYYYMM}-{組織名}.{拡張子}`。
+開発責任者向けの出力は、人 × 月の表、チーム × 月の表、時系列を読む HTML の3ファイル。
+出力条件、ファイル名と共有先は §6.2 を参照。
 
-- `adoption-report-<YYYYMM>-<org>.html`: 見て判断するためのレポート。組織全体 → チーム・部署
-  ごと → 人ごと（参考）の順に並べる
-- `adoption-teams-<YYYYMM>-<org>.csv`: 1行が1つの集まり（組織全体・部署・チーム）の1か月。
-  レポートの数値の出どころ
-- `adoption-people-<YYYYMM>-<org>.csv`: 1行が1人の1か月。集まりの集計の材料で、人ごとの値は
-  参考
+活用資料の「使った人の割合」は、主製品（既定では Claude Code）の利用率である。
+対象製品は `product_policy.primary` で指定する。
+
+活用の時系列資料では、GitHub と OpenTelemetry を個別に設定できる。GitHub が未設定でも、
+OpenTelemetry の設定に応じて行と図を表示する。
 
 共通の規則:
 
@@ -6620,10 +5848,7 @@ Organization に成果が見えない人 × 月に印を付ける。該当した
   §27.5）。過去の月が入力の欠けで分析できないときは、その月を飛ばして通知する
 - 行にするのは、その月にシートを持つ人（§15.5 の対象者と同じ）。複数スペースの組織は人の層
   （§26.4）で合算する
-- 読者は CTO と開発責任者。組織の担当者へ共有する成果物（report・details・dashboard・
-  recommendations・usage-summary・preview・preview-dashboard と、判定の版が v2（既定）のときの
-  decision-evidence、opt-in の github-summary）の集合には含めない。docs にその旨を書く
-- 組織横断の比較は`reports/summary/<month>.md`にだけ書く
+- 横断サマリと活用資料の共有先は §6.2 を参照。
 
 人 × 月の表の列（Step 62。行はメール昇順・月昇順）:
 
@@ -6700,7 +5925,7 @@ Organization に成果が見えない人 × 月に印を付ける。該当した
 |---|---|
 | `scope`・`name`・`month` | 種別（`organization`・`department`・`team`）と名前（組織全体は空欄）と月 |
 | `spend_complete`・`github_data`・`github_cache_complete` | 人 × 月の表と同じ |
-| `seat_holders`・`code_users`・`code_users_3m` | シートを持つ人・その月に Claude Code を使った人・3か月続けて使った人の数 |
+| `seat_holders`・`code_users`・`code_users_3m` | シートを持つ人・その月に主製品を使った人・3か月続けて使った人の数 |
 | `code_demand_usd`・`code_demand_median_usd` | Claude Code の需要の合計と、シートを持つ人の中央値 |
 | `loc_median_of_users` | Claude Code が加えた行の、使った人の中央値 |
 | `github_people` | GitHub ID が login の人の数 |
@@ -6844,33 +6069,11 @@ OTel の指標（Step 71）。指標 × 月の数値の表で、上の14指標�
 
 ### 27.10 後続
 
-- 共著の印による指標（Step 74）: 見送った。コミットの共著者に Claude Code の既定の印がある
-  コミットの割合。仕事量は印の有無によらず数えていて、割合は使った量と印の付き方を
-  区別できないため（理由と、再開するときの材料は §18 の Step 74）
-- Claude Code analytics が月の途中までの月の印: 表が持つのは支出レポートの月の完全性
-  だけなので、Claude Code が加えた行だけが途中までの月は、レポートで見分けられない。
-  表に列を足してから、レポートの印に使う
-- レビューの往復の回数と、最初のレビューまでの時間（PR のレビューの収集が要る）
-- 最上位のモデルの割合（費用を意識した使い分け）、コミットのあった日数
-- 利用開始月で束ねた推移（コホート）と段階（§27.6）: 人を軸にした見方なので保留
-- メトリクス由来の値: Claude Code が作ったコミット・PR の数、稼働時間、Claude Code が消した行
-  （と、消した行 ÷ 加えた行の比）。メトリクスの対応形式（生の時系列か、日次の集計か）を決めて
-  から足す
-- 管轄外の内訳: リポジトリ属性（`vcs.owner.name`）を集めている組織で、owner が`github_org`と
-  一致しないセッションの割合を出す。メトリクスを足した後は、Claude Code が作ったコミットの数と
-  GitHub のその人のコミット数（§15.7）の差も出せる
-- コミット SHA による結合: イベント`tool_result`の`vcs.ref.head.revision`と PR のコミットの oid を
-  突き合わせ、「Claude Code のセッションを経た PR の割合」を出す（HEAD の SHA を集めている
-  組織のみ）
-- 週次の粒度: 週次の累積スナップショットと OTel の日次から、月内の推移を出す
-- 別の形の表への対応: OTLP の形のまま BigQuery へ入れた表など。対応する形を決めてから、
-  形ごとの SQL を足す
-- 非対話の内訳: 収集側が入口の属性（`app.entrypoint`）を出している組織で、自動実行と、
-  SDK を通す画面での利用を分ける。分けられれば、自動実行の割合を指標にできる（§27.5）
-- OTel のそのほかの指標: 判断の却下・API エラー・effort・権限モード・モデル別のトークン・
-  セッション数（§27.5 で表に出さないと決めた値）。キャッシュの区分にあるので、取り直さずに
-  足せる。権限モードのように新しい版の Claude Code だけが付ける属性は、付いているイベント
-  だけを分母にする
-- 網羅率の対象 product の、組織ごと・時期ごとの指定: `otel.coverage_products`は、全部の
-  組織と月に同じ一覧を当てる。テレメトリの届く product が組織や時期によって違うときに、
-  分けて指定できるようにする
+- Claude Code の行数が月途中までの月の目印は [BACKLOG](../BACKLOG.md) を参照。
+- 共著の印は見送り。理由は §18 の Step 74 を参照。
+- 作成数とマージ数の比較の制約は §27.1 を参照。
+- レビューの往復回数と最初のレビューまでの時間には、PR のレビューの記録が必要。
+- モデルの割合、稼働日、利用開始月別の推移、週次集計は現在の表示の範囲外。
+- コミット SHA による結合にはイベントと GitHub の共通の識別子が必要。現在は月ごとの集計を並べる。
+- 別形式の表と日次メトリクスは取得対象外。収集側に依存する追加属性（リポジトリや入口など）は
+  活用資料の指標に含めない。網羅率の対象製品の設定は全組織・全月に適用する。
