@@ -294,16 +294,19 @@ members-info の未登録・読み取り失敗を検査する。`doctor` も未�
    列の意味は reference.md の [decision-evidence の列](./reference.md#decision-evidence-の列v2-判定)、
    切り替え時の手順は [判定の版と移行](./reference.md#判定の版と移行) を参照
 
-6. 組織ごとに `reports/<組織名>/YYYY-MM/` に以下が生成される。ファイル名は
+6. 対象組織の担当者向けの資料が `reports/<組織名>/YYYY-MM/` に生成される。ファイル名は
    `{種別}-{YYYYMM}-{組織名}.{拡張子}` で、共有でフォルダの外へ出しても
    どの組織のいつの分析かが分かる（例: `report-202607-<組織名>.md`）
    - `report-YYYYMM-<組織名>.md` — サマリ + 前月からの変化 + 追加クレジットの付与候補と設定確認 + シート変更推奨 + 注意事項 + データ検証・警告 + 考察
-   - `details-YYYYMM-<組織名>.md` — 機械生成の詳細資料（全ユーザ + 部署別/チーム別サマリ + 詳細利用状況 + 組織内の分布 + 月中の推移 + シートが吸収した量の実測。感度分析は判定の版が v1 のときだけ）
-   - `dashboard-YYYYMM-<組織名>.html` — 経営層共有用ダッシュボード（自己完結 HTML）
+   - `details-YYYYMM-<組織名>.md` — 利用状況、月中の推移、API 換算需要と実課金の差の分布などの
+     詳細資料（感度分析は v1 のときだけ）
+   - `dashboard-YYYYMM-<組織名>.html` — 対象組織の担当者向けダッシュボード（自己完結 HTML）
    - `recommendations-YYYYMM-<組織名>.csv` — スプレッドシート二次加工用（列の意味は reference.md の [recommendations の列](./reference.md#recommendations-の列)）
    - `usage-summary-YYYYMM-<組織名>.csv` — ユーザ単位の product 利用特徴量（全 product と Claude Code の需要・リクエスト数など。確定できない値は空欄）
    - `decision-evidence-YYYYMM-<組織名>.csv` — V2 判定の根拠（判定の版が v2 のとき＝既定。v1 の実行では出力しない）
-   - `github-summary-YYYYMM-<組織名>.csv` — GitHub の merged PR 数・lead time・コミット単位の行数の参考値（GitHub 分析を有効にした組織で、対象月のキャッシュがあるときだけ）
+   - `github-summary-YYYYMM-<組織名>.csv` — GitHub のマージ済み PR 数・lead time・コミット単位の
+     行数の参考値（GitHub 分析を有効にした組織で、対象月のキャッシュとリポジトリ一覧が
+     利用できる場合。dashboard には掲載しない）
 
    以下では種別名（report / details / dashboard …）で呼ぶ。
 
@@ -321,19 +324,19 @@ members-info の未登録・読み取り失敗を検査する。`doctor` も未�
    使わない。平均は少数の大口利用に引かれるため「平均以下＝低活用」とは読めない点に注意する
 
    複数組織を一括分析した場合は `reports/summary/YYYY-MM.md` に組織横断サマリ
-   （組織別のシート費用・削減見込みと合計）も生成される。この名前だけは月と組織名を
-   付けない（担当者へ共有しない内部の文書で、月は既に名前に入っているため）
+   （組織別のシート費用・削減見込みと合計）も生成される。運用者本人が読む資料。
 
    `config.yaml` に `adoption:` の `enabled: true` を書くと、正式分析のたびに人 × 月の表
    `reports/summary/adoption-people-YYYYMM-<組織名>.csv`・チーム × 月の表
    `reports/summary/adoption-teams-YYYYMM-<組織名>.csv`・レポート
-   `reports/summary/adoption-report-YYYYMM-<組織名>.html` の3つも生成される（既定は無効。
-   1組織だけの実行でも書き、速報モードでは書かない。GitHub 分析を有効にしていない組織でも
-   書き、GitHub の列は空欄になる）。人 × 月の表は Claude Code の需要・リクエスト数・
-   Claude Code が加えた行と、GitHub の PR・コミット単位の行数を、入力にある月のうち対象月
-   までの全月について1人の1か月を1行に並べた参考値で、チーム × 月の表はそれを組織全体・
-   部署・チームごとの1か月へ畳んだもの。レポートは2つの表を、組織全体・チーム・部署の月ごと
-   の変化として読める1枚の HTML にしたもの。どれも組織の担当者へ共有する成果物には含めない
+   `reports/summary/adoption-report-YYYYMM-<組織名>.html` の3つも開発責任者向けに生成される
+   （既定は無効。1組織だけの実行でも書き、速報モードでは書かない。GitHub 分析を
+   有効にしていない組織でも書き、GitHub の列は空欄になる）。
+   人 × 月の表は主製品（既定では Claude Code）の需要・リクエスト数、Claude Code が加えた行と、
+   GitHub の PR・コミット単位の行数を、対象月までの入力がある月について、1人の1か月を1行に
+   並べた参考値で、チーム × 月の表はそれを組織全体・部署・チームごとの1か月へ畳んだもの。
+   レポートは2つの表を、組織全体・チーム・部署の月ごとの変化として読める1枚の HTML にしたもの。
+   横断サマリと活用資料は担当者向けの共有物から外し、`reports/summary/` はフォルダごと共有しない
    （列と節の意味は reference.md の
    [adoption-people の列](./reference.md#adoption-people-の列人--月の表)・
    [adoption-teams の列](./reference.md#adoption-teams-の列チーム--月の表)・
@@ -668,8 +671,8 @@ seat-analyzer analyze --preview [--org <組織名>] [--days 10]
 自動判別される。期間の無いファイル名の場合のみ `--days` で指定する（複数スペースの組織は
 この節の後の段落を参照）。
 
-- 出力は `reports/<組織名>/<月>/` の `preview-YYYYMM-<組織名>.md` と
-  `preview-dashboard-YYYYMM-<組織名>.html`（経営層共有向けの速報ダッシュボード）。
+- 速報は対象組織の担当者向けの `preview`（Markdown）と `preview-dashboard`（HTML）を
+  `reports/<組織名>/<月>/` に出力する。
   正式分析の判定と成果物には影響しない。github-summary と、`adoption.enabled` を有効にした
   ときの人 × 月の表・チーム × 月の表・レポートは書かない（有効にしている組織には、実行時に
   その旨を知らせる）

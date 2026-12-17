@@ -22,8 +22,8 @@ v2（既定）のときに出る decision-evidence、opt-in の github-summary�
 - 他組織の分析で得た知見を根拠に使う場合は、**出典組織を特定できない一般論に言い換える**
   （例: 「複数組織で同じ傾向を確認している」「一般に〜という現象が起きる」）。
   他組織の具体例を「傍証」「例示」として持ち出さない
-- 組織横断の比較・合計は `reports/summary/<月>.md` とユーザへの完了報告にのみ書く。
-  この横断サマリはユーザ本人向けであり、組織の担当者には共有しない
+- 組織間の比較や合計は運用者本人向けの横断サマリ `reports/summary/<月>.md` と完了報告に限る。
+  開発責任者向けの活用資料を組織別の考察や共有物に含めない
 
 ## 0. 対象の決定
 
@@ -32,17 +32,21 @@ v2（既定）のときに出る decision-evidence、opt-in の github-summary�
   （`input/` 直下のディレクトリ名）として扱う。指定が無ければ **全組織 × 最新月**
 - **速報モードの場合**は以降の手順の代わりに:
   1. `uv run seat-analyzer analyze --preview --days <日数> [--org <組織名>] [--month YYYY-MM]` を実行
-  2. `reports/<組織名>/<月>/preview-<YYYYMM>-<組織名>.md` の「## 考察」を執筆する。出力形式・観点は
-     `src/seat_analyzer/prompts/discussion.md` と `src/seat_analyzer/prompts/aspects-preview.md`
-     を読んで従う。**「執筆の原則」に従い、他組織の情報は書かない**
-     （`uv run seat-analyzer discuss --preview [--org <組織名>]` でも同じことができる）
-  3. 手順5の混入チェックを速報レポートに対して実施する
+  2. 分析時と同じ対象組織・対象月の `reports/<組織名>/<月>/preview-<YYYYMM>-<組織名>.md` に
+     「## 考察」を執筆する。出力形式・観点は `src/seat_analyzer/prompts/discussion.md` と
+     `src/seat_analyzer/prompts/aspects-preview.md` に従う。
+     **「執筆の原則」に従い、他組織の情報は書かない**
+     （`uv run seat-analyzer discuss --preview --org <組織名> --month YYYY-MM` でも執筆できる）
+  3. 手順5の速報用の照合と混入チェックを実施する
   4. 一次判断の内訳と考察の要点をユーザに報告して終了。
-     `reports/<組織名>/<月>/preview-dashboard-<YYYYMM>-<組織名>.html` を共有用として案内する
+     `reports/<組織名>/<月>/preview-dashboard-<YYYYMM>-<組織名>.html` を
+     対象組織の担当者向けとして案内する
 
 ## 1. 入力ファイルの確認
 
-- `input/<組織名>/{spend,members,code-analytics}/` の中身を組織ごとに確認する
+- 単一スペースでは `input/<組織名>/`、入れ子の構成では `input/<組織名>/<workspace名>/` ごとに
+  `spend/`、`members/`、`code-analytics/` を確認する
+- 前月分は対象の年月を明示する。任意の GitHub・OpenTelemetry は設定と取得の有無を確認する
 - 対象月のスペンドレポートとメンバー一覧が揃っているか確認する。
   欠けている組織があれば docs/usage.md の月次運用手順を案内し、その組織を除外するか
   中断するかをユーザに確認する
@@ -67,6 +71,7 @@ v2（既定）のときに出る decision-evidence、opt-in の github-summary�
 uv run seat-analyzer analyze [--month YYYY-MM] [--org <組織名>]
 ```
 
+前月分は `--month YYYY-MM` を指定し、考察でも同じ対象月・組織を使う。
 `--org` 省略で全組織を一括分析。エラーになった場合はメッセージに従い修正
 （カラムマッピング追記など）して再実行する。
 
@@ -93,10 +98,10 @@ uv run seat-analyzer analyze [--month YYYY-MM] [--org <組織名>]
 
 ## 4. 考察の執筆（組織ごと）
 
-各組織の `reports/<組織名>/<月>/report-<YYYYMM>-<組織名>.md` の「## 考察」セクションを
-書き換える。report はサマリ・シート変更推奨・考察の短い文書なので、ユーザ単位の数値は同じ
-ディレクトリの details（全ユーザ表・部署別/チーム別サマリ・詳細利用状況・
-組織内の分布・月中の推移）から引用する。
+分析と同じ対象月・組織の `reports/<組織名>/<月>/report-<YYYYMM>-<組織名>.md` の
+「## 考察」を書き換える。report はサマリ・シート変更推奨・考察の短い文書なので、
+ユーザ単位の数値は同じディレクトリの details（全ユーザ表・部署別/チーム別サマリ・
+詳細利用状況・組織内の分布・月中の推移）から引用する。
 
 出力形式・執筆の原則・書くべき観点は以下のファイルに定義されている。**これを読んで従うこと**
 （CLI の `seat-analyzer discuss` と同じ指示文を使い、二重管理による内容のずれを避けるため）:
@@ -118,19 +123,23 @@ details から引用すること。
 ## 5. 混入チェック（組織ごと・考察の執筆後に必ず実施）
 
 `seat-analyzer discuss` で執筆した場合はこの照合が自動で行われるため、手動確認は不要。
-自分で考察を書いた場合は、対象組織の成果物に他組織の情報が混入していないか確認する:
+手動で書いた考察は、対象組織・対象月・今回の分析方式に合う資料で裏付ける。
+正式分析では `report` の考察以外の部分、`details`、`recommendations` と照合する。
+速報では同じ `preview` の考察以外の部分と対象組織の入力を使う。速報は
+`recommendations` を生成しないため、以前の正式分析のファイルも照合に使わない。
+どちらも他組織の名称や人名、メールアドレスのローカル部の混入を調べる。
 
 - `input/` 直下のディレクトリ名一覧を取得し、**対象組織以外の組織名**が
   `reports/<組織名>/<月>/` の report / preview に含まれていないか grep で確認する
   （details は機械生成なので考察と違い混入の経路にならない）
-- 他組織のユーザ名・メールアドレスのローカル部が含まれていないか確認する
-  （対象組織の recommendations に存在しない人名が考察に出てきたら混入）
 - 見つかった箇所は「執筆の原則」に従って一般論へ書き換える。
   混入があった場合は完了報告でその旨をユーザに伝える
 
 ## 6. 完了報告
 
-削減見込み額・変更推奨ユーザ・注意点を組織ごとに簡潔にまとめ、複数組織なら
-`reports/summary/<月>.md` の横断サマリ（全体合計・組織間の比較）も添えてユーザに報告する。
-`reports/<組織名>/<月>/dashboard-<YYYYMM>-<組織名>.html` を経営層共有用として案内する。
-横断サマリはユーザ本人向けで、組織の担当者への共有には向かない旨を添える。
+正式分析の削減見込み額・変更推奨・注意点を組織ごとにまとめ、その組織の担当者向けには
+`reports/<組織名>/<月>/dashboard-<YYYYMM>-<組織名>.html` を案内する。
+
+`reports/summary/<月>.md` の横断サマリは運用者本人向け。活用資料
+（`adoption-people`・`adoption-teams`・`adoption-report`）は開発責任者向け。
+今回生成したファイルを案内し、`reports/summary/` はフォルダごと共有しない。

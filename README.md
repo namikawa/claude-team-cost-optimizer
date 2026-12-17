@@ -1,12 +1,13 @@
-# claude-team-cost-optimizer
+# seat-analyzer
 
-Claude Team プラン（Standard / Premium シート）のシート最適化分析ツール。
+Claude Team プラン（Standard / Premium シート）の利用と費用を分析する CLI。
 
 メンバーごとの利用実績（スペンドレポート）から API 換算コストを集計し、
 
 - Premium で、全 product の需要が方針線に届かず実課金も無い月が続く → Standard へダウングレード推奨
 - Standard で、実課金がシート差額を一定の幅（`decision_v2.observed_billing_margin_usd`）以上上回る、
-  または追加クレジットが無効で需要が方針線以上の月が続く → Premium へアップグレード推奨。
+  追加クレジットの有限上限に到達する、または追加クレジットが無効で需要が方針線以上の月が続く
+  → Premium へアップグレード推奨。
   追加クレジットが無効で需要が方針線以上になったのが1か月だけなら、上限つきの追加クレジット付与を提案
 
 を月次で判定・レポートします。詳しい条件は [判定ロジック概要](docs/reference.md#判定ロジック概要) を参照してください。
@@ -15,17 +16,19 @@ Claude Team プラン（Standard / Premium シート）のシート最適化分�
 送信されます。
 
 > 免責: 本ツールは Anthropic 非公式のコミュニティツールです。シート料金・モデル単価・
-> スペンドレポートの仕様は変更される可能性があるため、利用前に既定設定の単価
-> （2026-07 時点の値）を最新の公式情報と照合してください。本ツールの分析結果に基づく
-> 判断は利用者の責任で行ってください。
+> スペンドレポートの仕様は変更される可能性があります。利用前に
+> [既定設定の単価表](src/seat_analyzer/default-config.yaml)の出典と照合時点を確認し、
+> 最新の公式情報と照合してください。本ツールの分析結果に基づく判断は利用者の責任で行ってください。
 
 ## 動作環境
 
-macOS / Windows / Linux で動作確認済み。必須なのは [uv](https://docs.astral.sh/uv/) のみで、
-Python（3.11 以上）は uv が用意します。レポートの考察を自動執筆する機能を使う場合は
-ローカルの Claude Code CLI も必要です。claude.ai からの CSV 取得（`collect --source claude`）と、
-請求書の領収書の取得（`collect --source receipt`）には Google Chrome が必要です（どちらも
-実機での確認は macOS）。
+seat-analyzer の CLI は macOS / Windows / Linux を CI でテストしています。必須なのは
+[uv](https://docs.astral.sh/uv/) のみで、Python（3.11 以上）は uv が用意します。考察を
+自動執筆する場合はローカルの Claude Code CLI も必要です。
+
+claude.ai からの CSV 取得（`collect --source claude`）と請求書の領収書の取得
+（`collect --source receipt`）には Google Chrome が必要です。Chrome を使う取得の実機確認は
+macOS が対象です。
 
 OpenTelemetry の月の集計の取得（`collect --source otel`）は、イベントを BigQuery に
 貯めている組織だけが使う任意の機能で、Google Cloud SDK の `bq` と認証・権限が必要です。
@@ -96,21 +99,30 @@ seat-analyzer --version
 
 ## 生成されるもの
 
-組織ごとに `reports/<組織名>/YYYY-MM/` へ出力されます。ファイル名は
-`{種別}-{YYYYMM}-{組織名}.{拡張子}` で、共有でフォルダの外へ出しても
+組織別の正式資料と速報は対象組織の担当者向けで、`reports/<組織名>/YYYY-MM/` に出力します。
+ファイル名は `{種別}-{YYYYMM}-{組織名}.{拡張子}` で、共有でフォルダの外へ出しても
 どの組織のいつの分析かが分かるようになっています。
 
 - `report-YYYYMM-<組織名>.md` — サマリ + 前月からの変化 + 追加クレジットの付与候補と設定確認 + シート変更推奨 + 注意事項 + データ検証・警告 + 考察
-- `details-YYYYMM-<組織名>.md` — 機械生成の詳細資料（全ユーザ + 部署別/チーム別サマリ + 詳細利用状況 + 組織内の分布 + 月中の推移 + シートが吸収した量の実測。感度分析は判定の版が v1 のときだけ）
-- `dashboard-YYYYMM-<組織名>.html` — 経営層共有用ダッシュボード（概要 / 推奨アクション / メンバー別 / 組織 / 前提と注意 の5タブ。複数スペースの組織では「複数スペース」タブが加わる。ソート・検索・テーマ切替つきの自己完結 HTML）
+- `details-YYYYMM-<組織名>.md` — ユーザ別・部署別・チーム別の利用状況、月中の推移、
+  API 換算需要と実課金の差の分布などの詳細資料（感度分析は v1 のときだけ）
+- `dashboard-YYYYMM-<組織名>.html` — 対象組織の担当者向けダッシュボード。概要、推奨アクション、
+  メンバー別、組織、前提と注意の5タブを持ち、複数スペースの組織では「複数スペース」が加わります。
+  ソート・検索・テーマ切替つきの自己完結 HTML です
 - `recommendations-YYYYMM-<組織名>.csv` — スプレッドシート二次加工用
 - `usage-summary-YYYYMM-<組織名>.csv` — ユーザ単位の product 利用特徴量（全 product と Claude Code の需要・リクエスト数など。確定できない値は空欄）
 - `decision-evidence-YYYYMM-<組織名>.csv` — V2 判定の根拠（判定の版が v2 のとき（既定）に出力します。`--decision-version v1` の実行では出力しません）
-- `github-summary-YYYYMM-<組織名>.csv` — GitHub の merged PR 数・lead time・コミット単位の行数の参考値（GitHub 分析を有効にした組織で、対象月のキャッシュがあるときだけ）
-- `reports/summary/YYYY-MM.md` — 複数組織を一括分析した場合の組織横断サマリ（この名前は変わりません）
-- `reports/summary/adoption-people-YYYYMM-<組織名>.csv` — 人 × 月の表（Claude Code の需要・リクエスト数・Claude Code が加えた行、GitHub の PR・コミット単位の行数、OpenTelemetry から数えた使い方を、1人の1か月を1行に並べた参考値。Claude Code が加えた行が一定以上あるのに、対象の GitHub Organization にコミットもマージ PR も無い月の印（管轄外の検知）も持ちます。設定 `adoption.enabled: true` のときの正式分析だけで、分析した組織ごとに出力し、組織の担当者へ共有する成果物には含めません）
-- `reports/summary/adoption-teams-YYYYMM-<組織名>.csv` — チーム × 月の表（人 × 月の表を組織全体・部署・チームごとの1か月へ畳んだ参考値。人数・Claude Code を使った人の数・需要の合計と中央値・PR 数・PR の大きさ・lead time・マージ行あたりの費用・OpenTelemetry から数えた使い方など。人 × 月の表と同じ設定・同じ条件で出力します）
-- `reports/summary/adoption-report-YYYYMM-<組織名>.html` — レポート（2つの表を、組織全体・チーム・部署の月ごとの変化と人ごとの参考の一覧として読める1枚の HTML にしたもの。OpenTelemetry を設定した組織では、使い方の指標の行と図も載ります。JavaScript なし・外部通信なし。2つの表と同じ設定・同じ条件で出力します）
+- `github-summary-YYYYMM-<組織名>.csv` — GitHub のマージ済み PR 数・lead time・コミット単位の行数の
+  参考値（GitHub 分析を有効にした組織で、対象月のキャッシュとリポジトリ一覧が利用できる場合。
+  dashboard には掲載しません）
+- `reports/summary/YYYY-MM.md` — 複数組織を一括分析した場合の組織横断サマリ（運用者本人向け）
+- `reports/summary/adoption-people-YYYYMM-<組織名>.csv` — 開発責任者向けの人 × 月の表
+- `reports/summary/adoption-teams-YYYYMM-<組織名>.csv` — 開発責任者向けのチーム × 月の表
+- `reports/summary/adoption-report-YYYYMM-<組織名>.html` — 開発責任者向けの活用の時系列レポート
+
+活用の3ファイルは `adoption.enabled: true` の正式分析で、分析した組織ごとに出力します。
+利用率は主製品（既定では Claude Code）が対象です。横断サマリと活用資料は組織の担当者への
+共有物から外し、`reports/summary/` はフォルダごと共有しないでください。
 
 速報モード（`--preview`）は `preview-YYYYMM-<組織名>.md` と
 `preview-dashboard-YYYYMM-<組織名>.html` を出します。
