@@ -23,8 +23,8 @@ wheel の URL を指定して `uv tool install` で導入するので、リリ�
    利用者の手順が変わる変更（出力ファイル名の変更など）は「変更」の先頭に置く
 
    あわせて、実装ステータス文書（[implementation-status.md](./roadmap/implementation-status.md)）の
-   冒頭（次のタスク・リリーススコープ）を、このリリースの後の状態に更新する。また、CHANGELOG に
-   足した各行に対応する説明が README・docs にあるかを確かめ、無ければ足す
+   冒頭（配布済みの版・次の作業・その後の予定）を、このリリースの後の状態に更新する。
+   また、CHANGELOG に足した各行に対応する説明が README・docs にあるかを確かめ、無ければ足す
 
 2. `pyproject.toml` の `version` を更新する。タグ名（`vX.Y.Z`）と一致させること。
    `seat-analyzer --version` が返すのはこの値で、ずれると利用者が入れたものを

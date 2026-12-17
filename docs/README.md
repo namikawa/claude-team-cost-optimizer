@@ -1,6 +1,6 @@
 # ドキュメント
 
-claude-team-cost-optimizer のドキュメント一覧。ツールの概要と最短の実行手順は
+seat-analyzer のドキュメント一覧。ツールの概要と最短の実行手順は
 [リポジトリの README](../README.md) にある。
 
 ## 利用者向け
@@ -14,13 +14,14 @@ claude-team-cost-optimizer のドキュメント一覧。ツールの概要と�
 
 - [release.md](./release.md) — リリース手順（タグと GitHub Releases）とブランチ運用
 - [../CHANGELOG.md](../CHANGELOG.md) — バージョンごとの変更履歴
-- [BACKLOG.md](./BACKLOG.md) — 候補と採否判断の記録（実装・納期の確約なし）
+- [BACKLOG.md](./BACKLOG.md) — 着手条件のある候補と再検討の条件
 - [download-probe.md](./download-probe.md) — 合成ダウンロード検証の手順と記録
 
 ## 開発ロードマップ
 
-将来機能の提案・設計・進捗管理。ツールを使うだけなら読む必要はない。
+開発順・着手時期・進捗は実装ステータス、仕様と提供範囲は実装設計書、
+当初の背景は初期提案書を参照。
 
-- [roadmap/claude-adoption-cost-management-proposal.md](./roadmap/claude-adoption-cost-management-proposal.md) — 機能の背景と優先順位をまとめた提案書
-- [roadmap/implementation-design.md](./roadmap/implementation-design.md) — 各機能の実装内容と受け入れ条件
-- [roadmap/implementation-status.md](./roadmap/implementation-status.md) — 実装の進捗管理
+- [実装ステータス](./roadmap/implementation-status.md) — 開発順・着手時期・進捗
+- [実装設計書](./roadmap/implementation-design.md) — 仕様と提供範囲
+- [初期提案書](./roadmap/claude-adoption-cost-management-proposal.md) — 構想当初の背景

@@ -1,18 +1,23 @@
 # Claude利活用・シート適正化機能提案書
 
 - ステータス: Proposal
-- 最終更新: 2026-11-03
+- 最終更新: 2026-12-17
 - 対象: `claude-team-cost-optimizer`
 - 関連文書: [実装設計書](./implementation-design.md)
 - 進捗管理: [実装ステータス](./implementation-status.md)
 
-本書は初期提案である。OpenTelemetryの現在の仕様は[実装設計書](./implementation-design.md)の
-§27、実装状況は[実装ステータス](./implementation-status.md)のTrack 10を参照。
+この文書は開発初期の課題と構想を記録したものである。現在の対応範囲は
+[利用者向け文書](../README.md)、取得・判定・出力の仕様は
+[実装設計書](./implementation-design.md)、今後の開発順は
+[実装ステータス](./implementation-status.md) を参照。
 
-注記: 収集補助の方式（§8.1などの「通常ブラウザ＋download watcher」）は、実装のときに専用
-プロファイルのChromeと同梱の拡張機能で取得する方式へ変えた。CLIの形（`collect --source claude`・
-`collect --source github`）やGitHubの対応表（`members-info.csv`の`GitHub ID`列）など、実装で
-変わった点は[実装設計書](./implementation-design.md)（§14・§15など）が正。
+月中のメンバー変動を表示し、正式分析 V2 では加入・シート変更直後の判定を保留する。
+専用の変更履歴 CSV、推奨の控えの保存、推奨と実際の変更の照合、変更後の評価は
+提供していない。購入席数と割当数の比較も対象外である。
+
+正式分析 V2 は全製品の需要を扱う。管理画面からの CSV 取得には専用の Chrome
+プロファイルと同梱の拡張機能を使う。GitHub の対応付けには members-info の
+GitHub ID を使う。活用の時系列資料では OpenTelemetry のイベントも利用できる。
 
 ## 1. エグゼクティブサマリ
 
