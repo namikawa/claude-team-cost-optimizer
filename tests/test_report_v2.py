@@ -30,7 +30,15 @@ _V1_ONLY = (
     "Standard時", "Premium時", "Std時", "Prem時", "⚠️上限?", "⚠ = 上限到達疑い",
     "上限到達疑い（Standard）", "3シナリオ", "mid シナリオ", "感度分析",
     "モデル超過見込み", "実効込み量の実測候補", "損益分岐判定", "ヒステリシス",
+    "込み量を消化", "実効込み量は累積需要",
 )
+_BILLED_HEADING = "### 累積実課金が正に転じた区間"
+_BILLED_NOTE = (
+    "人ごとに、隣り合うスナップショットで累積実課金が 0 以下から正になった最初の区間を示します。"
+    "累積実課金の欠けた値は 0 として扱い、示す額は区間の増分ではなく月初からの累積です。"
+    "課金が始まった時点や、席に含まれる利用量は確定できません"
+)
+_STALL_CAVEAT = "停止は休暇・案件の谷でも起こるため、上限到達の断定には本人確認が必要です"
 
 
 def _applied(root, cfg, month="2026-06"):
@@ -240,6 +248,72 @@ def test_v2_stall_observation_survives(make_snapshots, cfg, tmp_path):
         assert "⚠️停止疑い" in outputs[key]
         assert "上限停止の可能性。停止時点の累積 $45.40" in outputs[key]
         assert "本人確認が必要です" in outputs[key]
+        assert "人ごとに、隣り合うスナップショットで" not in outputs[key]
+    assert _BILLED_HEADING not in outputs["details"]
+    assert f'<div class="card-ft">{_STALL_CAVEAT}。</div>' in outputs["html"]
+
+
+def test_v2_billed_emerges_after_negative_snapshot(make_snapshots, cfg, tmp_path):
+    """負から正に転じた区間に、その終点の累積実課金を表示する。"""
+    root = make_snapshots("2026-07", {
+        "2026-07-05": [spend_row("bill@example.com", 60, net=-7)],
+        "2026-07-13": [spend_row("bill@example.com", 120, net=20)],
+        "2026-07-31": [spend_row("bill@example.com", 260, net=48)],
+    }, members=["bill@example.com,Standard"])
+    result, _ = _applied(root, cfg, "2026-07")
+    outputs = _read_outputs(result, tmp_path / "out")
+    _assert_no_v1(outputs)
+    assert (
+        "| bill@example.com | $60.00 | $120.00 | $260.00 | +$140.00 |  |\n\n\n"
+        f"{_BILLED_HEADING}\n\n"
+        "- bill@example.com: 〜07-05→〜07-13 で累積実課金が 0 以下から正に転じた"
+        "（累積需要 $60.00→$120.00、区間の終わりまでの累積実課金 $20.00）\n\n"
+        f"- {_BILLED_NOTE}\n- {_STALL_CAVEAT}\n"
+    ) in outputs["details"]
+    assert (
+        '<li><span class="uname" title="bill@example.com">bill</span>: 〜07-05→〜07-13 で'
+        "累積実課金が 0 以下から正に転じた（累積需要 $60.00→$120、"
+        "区間の終わりまでの累積実課金 $20.00）。</li>"
+    ) in outputs["html"]
+    assert f'<div class="card-ft">{_BILLED_NOTE}。<br>{_STALL_CAVEAT}。</div>' in outputs["html"]
+
+
+def test_v2_billed_emerges_in_each_workspace(make_snapshots, tmp_path):
+    """同じ人の累積需要と累積実課金をスペースごとの節に表示する。"""
+    cfg = _workspace_cfg(tmp_path, {
+        "main": {"primary": True, "label": "主拠点"}, "second": {"label": "副拠点"},
+    })
+    members = ["bill@example.com,Standard"]
+    root = make_snapshots("2026-07", {
+        "2026-07-05": [spend_row("bill@example.com", 120, net=-5)],
+        "2026-07-31": [spend_row("bill@example.com", 280, net=35)],
+    }, members=members, org="org-x", workspace="main")
+    make_snapshots("2026-07", {
+        "2026-07-05": [spend_row("bill@example.com", 45, net=0)],
+        "2026-07-31": [spend_row("bill@example.com", 90, net=11)],
+    }, members=members, org="org-x", workspace="second")
+    result, _ = _applied(root / "org-x", cfg, "2026-07")
+    outputs = _read_outputs(result, tmp_path / "out")
+    _assert_no_v1(outputs)
+    for label, demand_md, demand_html, billed in (
+        ("主拠点", "$120.00→$280.00", "$120→$280", "$35.00"),
+        ("副拠点", "$45.00→$90.00", "$45.00→$90.00", "$11.00"),
+    ):
+        heading = f"月中の利用推移（スナップショット差分）（{label}）"
+        details = outputs["details"].split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+        assert (
+            f"{_BILLED_HEADING}\n\n"
+            "- bill@example.com: 〜07-05→〜07-31 で累積実課金が 0 以下から正に転じた"
+            f"（累積需要 {demand_md}、区間の終わりまでの累積実課金 {billed}）\n\n"
+            f"- {_BILLED_NOTE}\n- {_STALL_CAVEAT}\n"
+        ) in details
+        card = outputs["html"].split(f"<h2>{heading}</h2>", 1)[1].split("</section>", 1)[0]
+        assert (
+            '<li><span class="uname" title="bill@example.com">bill</span>: 〜07-05→〜07-31 で'
+            f"累積実課金が 0 以下から正に転じた（累積需要 {demand_html}、"
+            f"区間の終わりまでの累積実課金 {billed}）。</li>"
+        ) in card
+        assert f'<div class="card-ft">{_BILLED_NOTE}。<br>{_STALL_CAVEAT}。</div>' in card
 
 
 def test_midmonth_warning_version_and_preview(make_snapshots, write_member_snapshots, cfg):

@@ -137,9 +137,11 @@ def make_snapshots(tmp_path: Path):
 
     def _make(month: str, snapshots: dict[str, list[str]],
               members: list[str] | None = None, members_month: str | None = None,
-              org: str | None = None, extra_files: dict[str, list[str]] | None = None) -> Path:
+              org: str | None = None, extra_files: dict[str, list[str]] | None = None,
+              workspace: str | None = None) -> Path:
         input_dir = tmp_path / "input"
         base = input_dir / org if org else input_dir
+        base = base / workspace if workspace else base
         spend_dir = base / "spend"
         spend_dir.mkdir(parents=True, exist_ok=True)
         for end, rows in snapshots.items():

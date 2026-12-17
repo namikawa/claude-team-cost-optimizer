@@ -99,8 +99,9 @@ def _compute_snapshot_diff(input_dir: Path, month: str, cfg: dict,
                            seat_by_email: dict) -> tuple[dict | None, list[str]]:
     """同一月の月初開始スナップショット（2つ以上）の差分から月中推移・停止を検出する。
 
-    需要基準は computed（tokens×単価）固定。区間増分が止まった Standard ユーザや、
-    込み量を消化して実課金が発生したユーザを、allowance 実測の材料として抽出する。
+    需要基準は computed（tokens×単価）固定。区間増分が止まった Standard ユーザと、
+    累積実課金が 0 以下から正に転じたユーザを抽出する（V1 と速報は、これらを込み枠の
+    実測の材料として表示する）。
     スナップショットが1つ以下なら (None, 除外警告) を返す（既存出力と同一）。
     cumulative_snapshots は各時点の終了日・日数・email 別の丸め前の累積需要と累積実課金。
     主と副の区間の突き合わせに使い、描画には使わない。
@@ -153,13 +154,14 @@ def _compute_snapshot_diff(input_dir: Path, month: str, cfg: dict,
     if decreased:
         warnings.append("累積需要が減少しています（ファイルの取り違えの可能性）")
 
-    # 停止疑い ∩ Standard ∩ 実課金ゼロ: 停止時点の累積が実効込み量の実測候補
+    # 停止疑い ∩ Standard ∩ 実課金ゼロ
+    # （V1 と速報は、停止時点の累積を実効込み量の実測候補と表示する）
     stalled_capped = [
         {"email": r["email"], "cum_at_stall": r["cum"][-1]}
         for r in rows if r["stall"] and r["seat"] == "standard" and r["billed_latest"] <= 0.0
     ]
 
-    # 実課金が 0→正 に転じた最初の区間（実効込み量の消化ポイント）
+    # 累積実課金が 0 以下から正に転じた最初の区間（人ごとに古い順で 1 つ。欠けた値は 0）
     billed_emerged = []
     for email in emails:
         bills = [s["billed"].get(email, 0.0) for s in snaps]

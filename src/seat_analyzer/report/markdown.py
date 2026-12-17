@@ -320,14 +320,25 @@ def _snapshot_md(snapshot: dict | None, label: str | None = None, *, v2: bool = 
             f"{_fmt_usd(x['cum_at_stall'])}{candidate}{extra}"
         )
     if snapshot["billed_emerged"]:
-        lines += ["", "### この区間で込み量を消化（実課金が発生）", ""]
+        heading = "累積実課金が正に転じた区間" if v2 else "この区間で込み量を消化（実課金が発生）"
+        lines += ["", f"### {heading}", ""]
         for x in snapshot["billed_emerged"]:
-            lines.append(
-                f"- {_md_cell(x['email'])}: {x['interval_label']} で従量課金 "
-                f"{_fmt_usd(x['billed'])} が発生（実効込み量は累積需要 "
-                f"{_fmt_usd(x['prev_cum'])}〜{_fmt_usd(x['curr_cum'])} の間）"
-            )
-    lines += ["", f"- {_TEXT['note_stall_caveat']}"]
+            prefix = f"- {_md_cell(x['email'])}: {x['interval_label']} で"
+            if v2:
+                lines.append(
+                    f"{prefix}累積実課金が 0 以下から正に転じた（累積需要 "
+                    f"{_fmt_usd(x['prev_cum'])}→{_fmt_usd(x['curr_cum'])}、"
+                    f"区間の終わりまでの累積実課金 {_fmt_usd(x['billed'])}）"
+                )
+            else:
+                lines.append(
+                    f"{prefix}従量課金 {_fmt_usd(x['billed'])} が発生（実効込み量は累積需要 "
+                    f"{_fmt_usd(x['prev_cum'])}〜{_fmt_usd(x['curr_cum'])} の間）"
+                )
+    lines.append("")
+    if v2 and snapshot["billed_emerged"]:
+        lines.append(f"- {_TEXT['note_billed_emerged_v2']}")
+    lines.append(f"- {_TEXT['note_stall_caveat']}")
     return "\n".join(lines)
 
 

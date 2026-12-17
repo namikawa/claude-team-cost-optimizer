@@ -494,6 +494,10 @@ def test_bullet_lists_show_the_local_part_and_keep_the_address_in_title():
     アドレスのままが正しいのでここでは触らない。
     """
     interval = "07-05→07-16"
+    snapshot = _snapshot_view(_snapshot(
+        stalled_capped=[{"email": "cap@example.com", "cum_at_stall": 210.0, "loc_note": ""}],
+        billed_emerged=[{"email": "bill@example.com", "interval_label": interval,
+                         "prev_cum": 180.0, "curr_cum": 260.0, "billed": 12.0}]))
     # 断片ごとの (HTML, 箇条書き・注記の件数)。件数まで持つのは、1箇所だけ表記が
     # 戻ったときに「全部 title の中」の検査だけでは通ってしまうため
     cases = {
@@ -504,10 +508,8 @@ def test_bullet_lists_show_the_local_part_and_keep_the_address_in_title():
             {"email": "left@x.jp", "seat": "premium", "interval_label": interval}],
             credit_changes=[{"email": "credit@x.jp", "interval_label": interval,
                              "from": "無効", "to": "$150"}])),
-        "snapshot": (2, _snapshot_html(
-            stalled_capped=[{"email": "cap@x.jp", "cum_at_stall": 210.0, "loc_note": ""}],
-            billed_emerged=[{"email": "bill@x.jp", "interval_label": interval,
-                             "prev_cum": 180.0, "curr_cum": 260.0, "billed": 12.0}])),
+        "snapshot": (2, _render(_SNAPSHOT_HTML, snapshot=snapshot)),
+        "snapshot-v2": (2, _render(_SNAPSHOT_HTML, snapshot=snapshot, v2=True)),
         "grant": (1, _render(_GRANT_HTML, grant_cap_fmt="$150",
                              grant_candidates=_grant_candidates_view(
                                  [{"email": "grant@x.jp", "mode": "disabled",
@@ -669,18 +671,36 @@ def test_product_flag_marks_only_confirmed_supplementary_high():
 
 # --- V2 の正式表示（速報は v2 を渡さない） ---
 
-def test_snapshot_v2_removes_only_the_allowance_candidate_phrase():
-    """停止の観測と LoC 注記を保ったまま、V1 の実測候補の説明だけ外す。"""
-    snapshot = _snapshot_view(_snapshot(stalled_capped=[
-        {"email": "stall@example.com", "cum_at_stall": 210,
-         "loc_note": "同期間の LoC は増加しており活動は継続"}],
-        billed_emerged=[{"email": "bill@example.com", "interval_label": "〜07-15→〜07-31",
-                         "prev_cum": 180, "curr_cum": 260, "billed": 12}]))
+def test_snapshot_v2_describes_observed_billing():
+    """停止の観測を保ち、課金の行と補足を版に応じて表示する。"""
+    stalled = [{"email": "stall@example.com", "cum_at_stall": 210,
+                "loc_note": "同期間の LoC は増加しており活動は継続"}]
+    stall_only = _snapshot_view(_snapshot(stalled_capped=stalled))
+    stall_v1 = _render(_SNAPSHOT_HTML, snapshot=stall_only)
+    stall_v2 = _render(_SNAPSHOT_HTML, snapshot=stall_only, v2=True)
+    candidate = " は実効込み量の実測候補"
+    assert _without(stall_v1, candidate) == stall_v2
+    assert "停止時点の累積 $210。同期間の LoC は増加しており活動は継続。" in stall_v2
+
+    snapshot = _snapshot_view(_snapshot(stalled_capped=stalled, billed_emerged=[
+        {"email": "bill@example.com", "interval_label": "〜07-15→〜07-31",
+         "prev_cum": 180, "curr_cum": 260, "billed": 12}]))
     v1 = _render(_SNAPSHOT_HTML, snapshot=snapshot)
     v2 = _render(_SNAPSHOT_HTML, snapshot=snapshot, v2=True)
-    assert _without(v1, " は実効込み量の実測候補") == v2
-    assert "停止時点の累積 $210。同期間の LoC は増加しており活動は継続。" in v2
-    assert "実効込み量は累積需要 $180〜$260 の間" in v2
+    li_start = f"      <li>{_uname('bill@example.com')}: 〜07-15→〜07-31 で"
+    li_v1 = li_start + "従量課金 $12.00 が発生（実効込み量は累積需要 $180〜$260 の間）。</li>\n"
+    li_v2 = (li_start + "累積実課金が 0 以下から正に転じた（累積需要 $180→$260、"
+             "区間の終わりまでの累積実課金 $12.00）。</li>\n")
+    caveat = "停止は休暇・案件の谷でも起こるため、上限到達の断定には本人確認が必要です。"
+    note = ("人ごとに、隣り合うスナップショットで累積実課金が 0 以下から正になった最初の区間を示します。"
+            "累積実課金の欠けた値は 0 として扱い、示す額は区間の増分ではなく月初からの累積です。"
+            "課金が始まった時点や、席に含まれる利用量は確定できません。<br>")
+    assert f'<div class="card-ft">{caveat}</div>' in stall_v2
+    assert f'<div class="card-ft">{caveat}</div>' in v1
+    assert f'<div class="card-ft">{note}{caveat}</div>' in v2
+    assert _without(v1, li_v1) == stall_v1
+    assert _without(v2, li_v2, note) == stall_v2
+    assert "込み量" not in v2
     assert _render(_SNAPSHOT_HTML, snapshot=snapshot, v2=False) == v1
 
 
