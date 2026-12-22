@@ -42,8 +42,8 @@ from .pipeline import (
     _seat_summary,
     _warn_active_unassigned,
     _warn_fixed_seat_mismatch,
+    _warn_model_prices,
     _warn_orphan_users,
-    _warn_unknown_models,
     aggregate_month,
 )
 
@@ -198,7 +198,7 @@ def preview(
     warnings.extend(spend_result.warnings)
     sources = {"spend": {month: str(spend_result.source)}}
     df = pricing.add_computed_cost(spend_result.df, cfg)
-    warnings.extend(_warn_unknown_models(df["model"].unique(), cfg))
+    warnings.extend(_warn_model_prices(df["model"].unique(), cfg))
 
     is_user = df["email"].str.contains("@", na=False)
     basis, basis_notes = pricing.resolve_cost_basis(df[is_user], cfg)

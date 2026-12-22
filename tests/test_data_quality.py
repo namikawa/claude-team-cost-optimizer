@@ -39,6 +39,7 @@ EXPECTED_CODES = {
     "PARTIAL_MONTH",
     "MISSING_HISTORY_MONTH",
     "UNKNOWN_MODEL",
+    "MODEL_PRICE_UNVERIFIED",
     "NUMERIC_PARSE_FAILED",
     "MEMBER_ROW_MISSING",
     "MEMBERS_INFO_UNREGISTERED",
@@ -87,8 +88,8 @@ def test_issue_code_vocabulary_is_fixed():
     # __members__はaliasも列挙するため、別名の紛れ込みも検出できる
     members = IssueCode.__members__
     assert set(members) == EXPECTED_CODES
-    assert len(members) == 39
-    assert len(EXPECTED_CODES) == 39
+    assert len(members) == 40
+    assert len(EXPECTED_CODES) == 40
 
 
 def test_issue_code_value_equals_name():

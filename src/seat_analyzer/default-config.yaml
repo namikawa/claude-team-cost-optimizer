@@ -220,6 +220,31 @@ model_prices:
     - { match: "haiku-5-5",  input: 0.1,  output: 0.5 }
     - { match: "haiku",      input: 1.0,  output: 5.0 }    # 4.5
   default: { input: 5.0, output: 25.0 }
+  # 公式の料金表と単価を照合したモデル名（大文字・小文字と、末尾の日付の有無は区別しない）。
+  # ここに無いモデルの明細があると、doctor と分析の実行時に警告する。計算に使う単価は
+  # patterns で決まるので、モデルを足すときは patterns のどれに一致するかも確かめる
+  verified_models:
+    - "claude-fable-5-2"
+    - "claude-fable-5-1"
+    - "claude-fable-5"
+    - "claude-mythos-5-2"
+    - "claude-mythos-5-1"
+    - "claude-mythos-5"
+    - "claude-opus-5-6"
+    - "claude-opus-5-5"
+    - "claude-opus-5"
+    - "claude-opus-4-8"
+    - "claude-opus-4-7"
+    - "claude-opus-4-6"
+    - "claude-opus-4-5"
+    - "claude-opus-4-1"
+    - "claude-sonnet-5-6"
+    - "claude-sonnet-5-5"
+    - "claude-sonnet-5"
+    - "claude-sonnet-4-6"
+    - "claude-sonnet-4-5"
+    - "claude-haiku-5-5"
+    - "claude-haiku-4-5"
 
 # ユーザ需要（api_cost）の算出基準:
 #   computed  = tokens×単価のAPI等価計算（キャッシュ実効単価込み）

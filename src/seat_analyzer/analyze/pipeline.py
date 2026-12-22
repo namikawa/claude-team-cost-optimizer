@@ -363,7 +363,7 @@ def _load_spend_history(
                     )
 
     warnings.extend(
-        _warn_unknown_models(
+        _warn_model_prices(
             pd.concat([df["model"] for df in raw.values()]).unique(), cfg
         )
     )
@@ -1252,15 +1252,20 @@ def _seat_summary(users: pd.DataFrame, cfg: dict) -> dict:
     }
 
 
-def _warn_unknown_models(models, cfg: dict) -> list[str]:
-    """単価表に一致せず default 単価が適用されるモデルの警告（無ければ空リスト）。"""
+def _warn_model_prices(models, cfg: dict) -> list[str]:
+    """単価表に一致しないモデルと、公式の料金表と照合していないモデルの警告を返す。"""
+    warnings = []
     unknown_models = pricing.unmatched_models(models, cfg)
-    if not unknown_models:
-        return []
-    return [
-        (f"model_prices: 単価表に一致しないモデルに default 単価を適用: {unknown_models}。"
-         "config.yaml > model_prices にパターンを追記してください")
-    ]
+    if unknown_models:
+        warnings.append(
+            f"model_prices: 単価表に一致しないモデルに default 単価を適用: {unknown_models}。"
+            "config.yaml > model_prices にパターンを追記してください"
+        )
+    unverified_models = pricing.unverified_models(models, cfg)
+    if unverified_models:
+        message = pricing.unverified_models_message(unverified_models, cfg)
+        warnings.append(f"model_prices: {message}")
+    return warnings
 
 
 def _warn_orphan_users(users: pd.DataFrame) -> list[str]:

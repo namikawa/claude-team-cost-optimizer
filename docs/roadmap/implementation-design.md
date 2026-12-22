@@ -551,9 +551,9 @@ primary以外のproductをすべてsupplementaryとして数える（一覧を�
 - 同じ月の、主データに採用しなかったスナップショットにだけ現れる名前
 - 速報（productの特徴量を計算しない）
 
-doctorの検査には足さない。単価表に無いモデル名（`UNKNOWN_MODEL`）はdoctorと実行時の両方で
-知らせるが、あちらは費用の計算に効く。productの分類はシートの判定と金額に効かないので、
-正式分析の実行時の1か所にとどめる。
+doctorの検査には足さない。単価表に無いモデル名（`UNKNOWN_MODEL`）と、公式の料金表と照合して
+いないモデル名（`MODEL_PRICE_UNVERIFIED`）は、doctorと実行時の両方で知らせるが、あちらは費用の
+計算に効く。productの分類はシートの判定と金額に効かないので、正式分析の実行時の1か所にとどめる。
 
 ## 10. Seat change event
 
@@ -1665,10 +1665,20 @@ decision-evidenceを常に併記する。`v1`は従来の判定（allowanceモ�
 - `PARTIAL_MONTH`
 - `MISSING_HISTORY_MONTH`
 - `UNKNOWN_MODEL`
+- `MODEL_PRICE_UNVERIFIED`
 - `NUMERIC_PARSE_FAILED`
 - `MEMBER_ROW_MISSING`
 - `MEMBERS_INFO_UNREGISTERED`
 - `MEMBERS_INFO_UNREADABLE`
+
+`MODEL_PRICE_UNVERIFIED`は、単価パターンのどれかに一致するが、公式の料金表と照合した一覧
+（`model_prices.verified_models`）に無いモデルの明細があるときのwarning。新しい版のモデルは
+同じ系統の汎用パターンに一致するため`UNKNOWN_MODEL`にならず、前の版の単価とキャッシュ読取の
+倍率で計算され続ける。doctorと、正式分析・速報の実行時に出し、計算は一致したパターンの単価で
+続ける（新しいモデルが出るたびに分析を止めないため）。名前は末尾の日付を除いた完全一致で
+比べる。汎用パターンをやめて`UNKNOWN_MODEL`に寄せる案は、未知の版に`default`の単価が当たって
+誤差が大きくなるので採らない。料金表を自動で取得する案は、外部との通信が増え、ページの形に
+依存するので採らない。
 
 ### Workspace
 

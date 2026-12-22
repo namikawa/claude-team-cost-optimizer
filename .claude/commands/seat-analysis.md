@@ -81,6 +81,12 @@ uv run seat-analyzer analyze [--month YYYY-MM] [--org <組織名>]
   - **spend突合の乖離警告** → 既定設定（`src/seat_analyzer/default-config.yaml`）の
     `model_prices` の単価が最新か、spend列の意味（実課金 vs API等価見積り）を確認し、
     docs/reference.md に解釈を記録する
+  - **公式の料金表と照合していないモデルの警告** → 警告に出た単価（入力・出力・キャッシュ読取の
+    倍率）を公式の料金表と比べ、既定設定（`src/seat_analyzer/default-config.yaml`）の
+    `model_prices` の `verified_models` に足す。単価が違えば `patterns` にも足す。直したら、
+    手順 4 に進む前に手順 2 と同じ対象月・組織で分析し直す（需要と推奨が変わることがある）。
+    詳細は docs/reference.md の
+    [モデル単価](../../docs/reference.md#モデル単価configyaml--model_prices)を参照する
   - **分類に無い product の警告** → 警告に出た名前を primary（開発利用の主軸）と
     supplementary（補助的な利用面）のどちらに数えるかを決め、ワークスペースの
     `config.yaml` の `product_policy` に一覧の全体を書く。書いたら、手順 4 に進む前に

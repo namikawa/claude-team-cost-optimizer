@@ -1,8 +1,111 @@
 import copy
 
 import pandas as pd
+import pytest
 
 from seat_analyzer import ingest, pricing
+
+# 2026-12-22 に公式の料金表と照合した入力・出力単価とキャッシュ読取の倍率
+_OFFICIAL_PRICES = {
+    "claude-fable-5-2": (8.0, 40.0, 0.025),
+    "claude-fable-5-1": (10.0, 50.0, 0.025),
+    "claude-fable-5": (10.0, 50.0, 0.1),
+    "claude-mythos-5-2": (8.0, 40.0, 0.025),
+    "claude-mythos-5-1": (10.0, 50.0, 0.025),
+    "claude-mythos-5": (10.0, 50.0, 0.1),
+    "claude-opus-5-6": (4.0, 20.0, 0.05),
+    "claude-opus-5-5": (4.0, 20.0, 0.05),
+    "claude-opus-5": (5.0, 25.0, 0.1),
+    "claude-opus-4-8": (5.0, 25.0, 0.1),
+    "claude-opus-4-7": (5.0, 25.0, 0.1),
+    "claude-opus-4-6": (5.0, 25.0, 0.1),
+    "claude-opus-4-5": (5.0, 25.0, 0.1),
+    "claude-opus-4-1": (15.0, 75.0, 0.1),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.05),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.05),
+    "claude-sonnet-5": (2.0, 10.0, 0.1),  # 導入価格が正式価格になった
+    "claude-sonnet-4-6": (3.0, 15.0, 0.1),
+    "claude-sonnet-4-5": (3.0, 15.0, 0.1),
+    "claude-haiku-5-5": (0.1, 0.5, 0.1),  # 10 万トークン以下の単価
+    "claude-haiku-4-5": (1.0, 5.0, 0.1),
+}
+
+
+def test_verified_models_match_official_prices(cfg):
+    """照合済みの一覧と、各モデルに適用する単価・読取倍率を公式の表に合わせる。"""
+    verified = cfg["model_prices"]["verified_models"]
+    assert set(verified) == set(_OFFICIAL_PRICES)
+    assert len(verified) == len(_OFFICIAL_PRICES)
+    for model, (input_price, output_price, read_multiplier) in _OFFICIAL_PRICES.items():
+        assert pricing.price_for_model(model, cfg) == (input_price, output_price), model
+        assert pricing.cache_read_multiplier_for_model(model, cfg) == read_multiplier, model
+
+
+@pytest.mark.parametrize("model, dated", [
+    ("claude-haiku-4-5", "claude-haiku-4-5-20251001"),
+    ("claude-opus-4-1", "claude-opus-4-1-20250805"),
+])
+def test_dated_models_are_verified(cfg, model, dated):
+    """日付付きのモデルは日付無しのモデルと同じ単価になり、警告の対象から外れる。"""
+    assert pricing.price_for_model(dated, cfg) == pricing.price_for_model(model, cfg)
+    assert (
+        pricing.cache_read_multiplier_for_model(dated, cfg)
+        == pricing.cache_read_multiplier_for_model(model, cfg)
+    )
+    assert pricing.unverified_models([dated], cfg) == []
+
+
+def test_unverified_models_excludes_unmatched_and_missing(cfg):
+    """単価パターンに一致する照合前のモデル名を、元の表記で昇順・重複なしで返す。"""
+    models = [
+        "claude-sonnet-9", "claude-opus-9-1", "claude-opus-9-1",
+        "claude-haiku-9-9-20990101", "Claude-Opus-4-8", "claude-opus-5-6",
+        "brand-new-model", float("nan"), None,
+    ]
+    assert pricing.unverified_models(models, cfg) == [
+        "claude-haiku-9-9-20990101", "claude-opus-9-1", "claude-sonnet-9",
+    ]
+    assert pricing.unmatched_models(models, cfg) == ["brand-new-model"]
+
+
+@pytest.mark.parametrize("model", [
+    "claude-opus-5-6-turbo", "claude-opus-5-61", "claude-opus-5-6-２０２５１００１",
+])
+def test_verified_models_require_complete_name(cfg, model):
+    """名前の途中だけの一致や全角数字の接尾辞は照合済みとして扱わない。"""
+    assert pricing.unverified_models([model], cfg) == [model]
+
+
+def test_adding_reported_model_to_verified_models_clears_warning(cfg):
+    """日付と大文字を含む表記を一覧に足すと、表記の違いも含めて照合済みになる。"""
+    reported = "Claude-Opus-9-1-20990101"
+    assert pricing.unverified_models([reported], cfg) == [reported]
+    cfg["model_prices"]["verified_models"].append(reported)
+    assert pricing.unverified_models([reported, " claude-opus-9-1 "], cfg) == []
+
+
+def test_unverified_models_message_lists_prices(cfg):
+    """照合していないモデルの単価、読取倍率と対処を1件の警告に載せる。"""
+    models = pricing.unverified_models(["claude-opus-9-1", "claude-haiku-9-9"], cfg)
+    assert pricing.unverified_models_message(models, cfg) == (
+        "公式の料金表と照合していないモデルがあります: "
+        "claude-haiku-9-9（入力 $1・出力 $5・キャッシュ読取 0.1 倍で計算）、"
+        "claude-opus-9-1（入力 $5・出力 $25・キャッシュ読取 0.1 倍で計算）。"
+        "単価が違うと API 換算需要がずれます。プログラムを更新しても出る場合は、"
+        "公式の料金表で単価を確かめ、config.yaml > model_prices の patterns と "
+        "verified_models に、残す項目も含めた一覧の全体を書いてください"
+    )
+
+
+def test_unverified_models_message_preserves_fractional_prices(cfg):
+    """警告には一致したパターンの小数単価と読取倍率を載せる。"""
+    cfg["model_prices"]["patterns"].insert(
+        0, {"match": "haiku-9-9", "input": 0.1, "output": 0.5, "cache_read": 0.025}
+    )
+    models = pricing.unverified_models(["claude-haiku-9-9"], cfg)
+    assert "入力 $0.1・出力 $0.5・キャッシュ読取 0.025 倍で計算" in (
+        pricing.unverified_models_message(models, cfg)
+    )
 
 
 def test_spend_optional_columns_do_not_overlap_cache_columns():
@@ -105,18 +208,6 @@ def test_cache_read_multiplier_is_per_model(cfg):
 
     # 基本入力単価は4モデルとも $10/1M なので、差は読取の倍率だけ
     assert out["computed_cost_usd"].round(4).tolist() == [0.25, 1.00, 0.25, 1.00]
-
-
-def test_cache_read_multiplier_by_model_version(cfg):
-    """読取の倍率は版ごとに違い、同じ系統の前の版の倍率を引き継がない。"""
-    expected = {
-        "claude-fable-5-2": 0.025, "claude-mythos-5-2": 0.025,
-        "claude-opus-5-6": 0.05, "claude-opus-5-5": 0.05, "claude-opus-5": 0.1,
-        "claude-sonnet-5-6": 0.05, "claude-sonnet-5-5": 0.05, "claude-sonnet-5": 0.1,
-        "claude-haiku-5-5": 0.1, "claude-haiku-4-5-20251001": 0.1,
-    }
-
-    assert {m: pricing.cache_read_multiplier_for_model(m, cfg) for m in expected} == expected
 
 
 def test_cache_read_multiplier_falls_back_to_cache_multipliers(cfg):

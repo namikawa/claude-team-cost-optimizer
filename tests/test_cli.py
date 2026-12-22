@@ -1145,6 +1145,38 @@ def test_doctor_warns_unknown_model(make_input, capsys):
     assert "claude-mystery-1" in out
 
 
+def test_doctor_warns_unverified_model_price(make_input, capsys):
+    """単価パターンに一致する照合前のモデルを、単価と名前付きで警告する。"""
+    row = spend_row("a@x.jp", 7.5, model="claude-opus-9-1")
+    input_dir = make_input(
+        {"2026-06": [row]}, members=["a@x.jp,Premium"], org="org-a",
+    )
+    assert _doctor(input_dir, "--month", "2026-06") == 0
+    out = capsys.readouterr().out
+    assert "[warning] MODEL_PRICE_UNVERIFIED" in out
+    assert "claude-opus-9-1" in out
+    assert "入力 $5" in out
+
+    assert _doctor(input_dir, "--month", "2026-06", "--format", "json") == 0
+    issues = json.loads(capsys.readouterr().out)
+    assert all(issue["code"] != "UNKNOWN_MODEL" for issue in issues)
+    unverified = [issue for issue in issues if issue["code"] == "MODEL_PRICE_UNVERIFIED"]
+    assert len(unverified) == 1
+    assert unverified[0]["scope"]["models"] == ["claude-opus-9-1"]
+
+
+def test_doctor_skips_blank_model_for_unverified_price_warning(make_input, capsys):
+    """モデル名が空の行には UNKNOWN_MODEL だけを出す。"""
+    row = spend_row("a@x.jp", 10.0).replace(",claude-sonnet-4-6,", ",,")
+    input_dir = make_input(
+        {"2026-06": [row]}, members=["a@x.jp,Premium"], org="org-a",
+    )
+    assert _doctor(input_dir, "--month", "2026-06") == 0
+    out = capsys.readouterr().out
+    assert "[warning] UNKNOWN_MODEL" in out
+    assert "MODEL_PRICE_UNVERIFIED" not in out
+
+
 def test_doctor_warns_numeric_parse_failure(make_input, capsys):
     broken = "a@x.jp,uuid-x,Claude Code,claude-sonnet-4-6,claude,10,N/A,1000,0.0,0.0"
     input_dir = make_input(

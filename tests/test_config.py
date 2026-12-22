@@ -144,6 +144,29 @@ def test_list_override_replaces_whole_list(tmp_path):
         load_config(PACKAGE_CONFIG_PATH)["model_prices"]["default"]
 
 
+def test_verified_models_override_replaces_whole_list(tmp_path):
+    """照合済みモデルの上書きは一覧全体を置き換え、既定の単価パターンは残す。"""
+    path = _override(tmp_path, 'model_prices:\n  verified_models: ["claude-opus-9-1"]\n')
+    model_prices = load_config(path)["model_prices"]
+    assert model_prices["verified_models"] == ["claude-opus-9-1"]
+    assert model_prices["patterns"] == load_config(PACKAGE_CONFIG_PATH)["model_prices"]["patterns"]
+
+
+def test_verified_models_accepts_empty_list(tmp_path):
+    """照合済みモデルの一覧を空リストで上書きできる。"""
+    path = _override(tmp_path, "model_prices:\n  verified_models: []\n")
+    assert load_config(path)["model_prices"]["verified_models"] == []
+
+
+@pytest.mark.parametrize("entry", ['"  "', "123"])
+def test_verified_models_rejects_non_text_entries(tmp_path, entry):
+    """照合済みモデルの一覧には空白だけの文字列や数値を書けない。"""
+    path = _override(tmp_path, f"model_prices:\n  verified_models: [{entry}]\n")
+    message = "model_prices.verified_models は空でない文字列のリストが必要です"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        load_config(path)
+
+
 def test_empty_list_override_is_accepted(tmp_path):
     """空リストは正当な置換（「1件も無い」を表せる必要がある）。"""
     path = _override(tmp_path, 'discussion:\n  allow_terms: ["zephyr"]\n')

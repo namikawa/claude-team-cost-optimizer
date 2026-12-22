@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 
 
@@ -39,16 +41,55 @@ def cache_read_multiplier_for_model(model: str, cfg: dict) -> float:
     return float(pat["cache_read"])
 
 
+def _model_names(models) -> set[str]:
+    """欠損を除いた、重複の無いモデル名の集合。"""
+    # m == m は NaN 判定のイディオム（NaN は自分自身と等しくない）。自己比較は意図的
+    return {str(m) for m in models if m == m and m is not None}  # noqa: PLR0124
+
+
 def unmatched_models(models, cfg: dict) -> list[str]:
     """単価表のどのパターンにも一致せず default 単価が適用されるモデル名の一覧。
 
     新モデルの登場や表記変更に気づかず誤った単価で試算し続けるのを防ぐため、
     呼び出し側で警告に載せる。
     """
-    patterns = [str(p["match"]).lower() for p in cfg["model_prices"]["patterns"]]
-    # m == m は NaN 判定のイディオム（NaN は自分自身と等しくない）。自己比較は意図的
-    names = {str(m) for m in models if m == m and m is not None}  # noqa: PLR0124
-    return sorted(n for n in names if not any(p in n.lower() for p in patterns))
+    return sorted(name for name in _model_names(models) if _matching_pattern(name, cfg) is None)
+
+
+def _normalized_model_name(name: str) -> str:
+    """照合済みの一覧と比べるための名前（小文字にし、前後の空白と末尾の日付を除く）。"""
+    return re.sub(r"-[0-9]{8}$", "", name.strip().lower())
+
+
+def unverified_models(models, cfg: dict) -> list[str]:
+    """単価パターンには一致するが、公式の料金表と照合していないモデル名の一覧。
+
+    新しい版が同じ系統の汎用パターンに一致すると、前の版の単価とキャッシュ読取の
+    倍率で計算されるため、照合済みの名前と比べて警告の対象を見つける。
+    """
+    verified = {_normalized_model_name(name) for name in cfg["model_prices"]["verified_models"]}
+    return sorted(
+        name for name in _model_names(models)
+        if _matching_pattern(name, cfg) is not None and _normalized_model_name(name) not in verified
+    )
+
+
+def unverified_models_message(models: list[str], cfg: dict) -> str:
+    """照合していないモデル名の一覧と、計算に使った単価を警告文にする。"""
+    details = []
+    for name in models:
+        input_price, output_price = price_for_model(name, cfg)
+        read_multiplier = cache_read_multiplier_for_model(name, cfg)
+        details.append(
+            f"{name}（入力 ${input_price:g}・出力 ${output_price:g}・"
+            f"キャッシュ読取 {read_multiplier:g} 倍で計算）"
+        )
+    return (
+        f"公式の料金表と照合していないモデルがあります: {'、'.join(details)}。"
+        "単価が違うと API 換算需要がずれます。プログラムを更新しても出る場合は、"
+        "公式の料金表で単価を確かめ、config.yaml > model_prices の patterns と "
+        "verified_models に、残す項目も含めた一覧の全体を書いてください"
+    )
 
 
 # キャッシュ内訳4列。ingest.SPEND_CACHE_COLUMNS と同じ並び（同じ層どうしは import

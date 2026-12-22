@@ -14,7 +14,6 @@ from seat_analyzer.ingest import (
     month_of_file,
     replace_range_end,
 )
-from seat_analyzer.pricing import price_for_model
 from seat_analyzer.report import PREVIEW
 
 from .conftest import CONFIG, SPEND_HEADER, spend_row
@@ -147,25 +146,3 @@ def test_preview_without_days_or_range_errors(make_input, tmp_path, capsys):
     ])
     assert rc == 1
     assert "--days" in capsys.readouterr().err
-
-
-# --- モデル単価（2026-12-22 公式照合） ---
-
-def test_model_price_patterns(cfg):
-    assert price_for_model("claude-sonnet-5", cfg) == (2.0, 10.0)          # 導入価格が正式価格になった
-    assert price_for_model("claude-sonnet-4-6", cfg) == (3.0, 15.0)
-    assert price_for_model("claude-sonnet-5-5", cfg) == (2.0, 10.0)
-    assert price_for_model("claude-sonnet-5-6", cfg) == (2.0, 10.0)
-    assert price_for_model("claude-fable-5", cfg) == (10.0, 50.0)
-    assert price_for_model("claude-fable-5-1", cfg) == (10.0, 50.0)
-    assert price_for_model("claude-fable-5-2", cfg) == (8.0, 40.0)
-    assert price_for_model("claude-mythos-5-2", cfg) == (8.0, 40.0)
-    assert price_for_model("claude-mythos-5-1", cfg) == (10.0, 50.0)
-    assert price_for_model("claude-mythos-5", cfg) == (10.0, 50.0)
-    assert price_for_model("claude-opus-5-6", cfg) == (4.0, 20.0)
-    assert price_for_model("claude-opus-5-5", cfg) == (4.0, 20.0)
-    assert price_for_model("claude-opus-5", cfg) == (5.0, 25.0)
-    assert price_for_model("claude-opus-4-8", cfg) == (5.0, 25.0)
-    assert price_for_model("claude-opus-4-1-20250805", cfg) == (15.0, 75.0)
-    assert price_for_model("claude-haiku-5-5", cfg) == (0.1, 0.5)           # 10 万トークン以下の単価
-    assert price_for_model("claude-haiku-4-5-20251001", cfg) == (1.0, 5.0)

@@ -356,7 +356,8 @@ def _spend_content_issues(
     stripped = spend["model"].astype("string").str.strip()
     blank_model = (stripped.isna() | (stripped == "")).fillna(True).astype(bool)
     blank_rows = int(blank_model.sum())
-    unknown_models = pricing.unmatched_models(spend.loc[~blank_model, "model"].unique(), cfg)
+    models = spend.loc[~blank_model, "model"].unique()
+    unknown_models = pricing.unmatched_models(models, cfg)
     if unknown_models or blank_rows:
         detail = "、".join(
             part for part in (
@@ -370,6 +371,13 @@ def _spend_content_issues(
             "config.yaml > model_prices にパターンを追記してください"
             "（model が空の行は入力側の欠損を確認してください）",
             org, month, models=unknown_models, blank_model_rows=blank_rows,
+        ))
+    unverified_models = pricing.unverified_models(models, cfg)
+    if unverified_models:
+        issues.append(_issue(
+            Severity.WARNING, IssueCode.MODEL_PRICE_UNVERIFIED,
+            pricing.unverified_models_message(unverified_models, cfg),
+            org, month, models=unverified_models,
         ))
     failed = {
         column: int(spend[column].isna().sum())

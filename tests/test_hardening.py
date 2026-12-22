@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 import yaml
 
-from seat_analyzer.analyze import analyze
+from seat_analyzer.analyze import analyze, preview
 from seat_analyzer.cli import main
 from seat_analyzer.config import _validate, load_config
 from seat_analyzer.ingest import discover_months, file_period, load_spend_file
@@ -199,6 +199,38 @@ def test_unknown_model_warns_in_analyze(cfg, make_input):
     input_dir = make_input({"2026-06": [row]}, members=["a@x.jp,Standard"])
     result = analyze(input_dir, "2026-06", cfg, org="org-a")
     assert any("mystery-model-9" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("model, warning_count", [
+    ("claude-opus-9-1", 1),
+    ("claude-opus-4-8", 0),
+])
+def test_unverified_model_warns_in_analyze(cfg, make_input, model, warning_count):
+    """正式分析は照合前のモデルだけを警告し、入力 $5・出力 $25 の単価を使い続ける。"""
+    input_dir = make_input(
+        {"2026-06": [spend_row("a@x.jp", 7.5, model=model, net=0.0)]},
+        members=["a@x.jp,Standard"],
+    )
+    result = analyze(input_dir, "2026-06", cfg, org="org-a")
+    assert sum(w.startswith("model_prices: 公式の料金表と照合していないモデルがあります")
+               for w in result.warnings) == warning_count
+    assert result.users.iloc[0]["api_cost_usd"] == pytest.approx(7.5)
+
+
+@pytest.mark.parametrize("model, warning_count", [
+    ("claude-opus-9-1", 1),
+    ("claude-opus-4-8", 0),
+])
+def test_unverified_model_warns_in_preview(cfg, make_input, model, warning_count):
+    """速報は照合前のモデルだけを警告し、入力 $5・出力 $25 の単価を使い続ける。"""
+    input_dir = make_input(
+        {"2026-06": [spend_row("a@x.jp", 7.5, model=model, net=0.0)]},
+        members=["a@x.jp,Standard"],
+    )
+    result = preview(input_dir, "2026-06", cfg, days_observed=10, org="org-a")
+    assert sum(w.startswith("model_prices: 公式の料金表と照合していないモデルがあります")
+               for w in result.warnings) == warning_count
+    assert result.users.iloc[0]["api_cost_observed_usd"] == pytest.approx(7.5)
 
 
 # --- config.yaml の検証 ---

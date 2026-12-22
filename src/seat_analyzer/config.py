@@ -1083,6 +1083,9 @@ def _validate_model_prices(cfg: dict, errors: list[str]) -> None:
         or not _is_finite(default.get("output"))
     ):
         errors.append("model_prices.default には input/output の有限な数値が必要です")
+    verified_models = model_prices.get("verified_models")
+    if not (isinstance(verified_models, list) and all(_is_text(name) for name in verified_models)):
+        errors.append("model_prices.verified_models は空でない文字列のリストが必要です")
 
 
 def _validate_columns(cfg: dict, errors: list[str]) -> None:
