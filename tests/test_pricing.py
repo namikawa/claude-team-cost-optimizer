@@ -107,6 +107,18 @@ def test_cache_read_multiplier_is_per_model(cfg):
     assert out["computed_cost_usd"].round(4).tolist() == [0.25, 1.00, 0.25, 1.00]
 
 
+def test_cache_read_multiplier_by_model_version(cfg):
+    """読取の倍率は版ごとに違い、同じ系統の前の版の倍率を引き継がない。"""
+    expected = {
+        "claude-fable-5-2": 0.025, "claude-mythos-5-2": 0.025,
+        "claude-opus-5-6": 0.05, "claude-opus-5-5": 0.05, "claude-opus-5": 0.1,
+        "claude-sonnet-5-6": 0.05, "claude-sonnet-5-5": 0.05, "claude-sonnet-5": 0.1,
+        "claude-haiku-5-5": 0.1, "claude-haiku-4-5-20251001": 0.1,
+    }
+
+    assert {m: pricing.cache_read_multiplier_for_model(m, cfg) for m in expected} == expected
+
+
 def test_cache_read_multiplier_falls_back_to_cache_multipliers(cfg):
     """cache_read を持たないパターンは cache_multipliers.read を使う。"""
     cfg = copy.deepcopy(cfg)
