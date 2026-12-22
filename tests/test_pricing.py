@@ -89,8 +89,8 @@ def test_unverified_models_message_lists_prices(cfg):
     models = pricing.unverified_models(["claude-opus-9-1", "claude-haiku-9-9"], cfg)
     assert pricing.unverified_models_message(models, cfg) == (
         "公式の料金表と照合していないモデルがあります: "
-        "claude-haiku-9-9（入力 $1・出力 $5・キャッシュ読取 0.1 倍で計算）、"
-        "claude-opus-9-1（入力 $5・出力 $25・キャッシュ読取 0.1 倍で計算）。"
+        "claude-haiku-9-9（設定の単価は入力 $1・出力 $5・キャッシュ読取 0.1 倍）、"
+        "claude-opus-9-1（設定の単価は入力 $5・出力 $25・キャッシュ読取 0.1 倍）。"
         "単価が違うと API 換算需要がずれます。プログラムを更新しても出る場合は、"
         "公式の料金表で単価を確かめ、config.yaml > model_prices の patterns と "
         "verified_models に、残す項目も含めた一覧の全体を書いてください"
@@ -103,7 +103,7 @@ def test_unverified_models_message_preserves_fractional_prices(cfg):
         0, {"match": "haiku-9-9", "input": 0.1, "output": 0.5, "cache_read": 0.025}
     )
     models = pricing.unverified_models(["claude-haiku-9-9"], cfg)
-    assert "入力 $0.1・出力 $0.5・キャッシュ読取 0.025 倍で計算" in (
+    assert "設定の単価は入力 $0.1・出力 $0.5・キャッシュ読取 0.025 倍" in (
         pricing.unverified_models_message(models, cfg)
     )
 

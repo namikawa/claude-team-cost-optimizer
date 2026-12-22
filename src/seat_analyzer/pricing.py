@@ -75,14 +75,14 @@ def unverified_models(models, cfg: dict) -> list[str]:
 
 
 def unverified_models_message(models: list[str], cfg: dict) -> str:
-    """照合していないモデル名の一覧と、計算に使った単価を警告文にする。"""
+    """照合していないモデル名の一覧と、それぞれに当たる設定の単価を警告文にする。"""
     details = []
     for name in models:
         input_price, output_price = price_for_model(name, cfg)
         read_multiplier = cache_read_multiplier_for_model(name, cfg)
         details.append(
-            f"{name}（入力 ${input_price:g}・出力 ${output_price:g}・"
-            f"キャッシュ読取 {read_multiplier:g} 倍で計算）"
+            f"{name}（設定の単価は入力 ${input_price:g}・出力 ${output_price:g}・"
+            f"キャッシュ読取 {read_multiplier:g} 倍）"
         )
     return (
         f"公式の料金表と照合していないモデルがあります: {'、'.join(details)}。"
