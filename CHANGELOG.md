@@ -1,6 +1,6 @@
 # 変更履歴
 
-## [未リリース]
+## [1.9.1] - 2026-12-22
 
 ### 追加
 
@@ -370,6 +370,7 @@
 - ワークスペースとプログラムの分離（`uv tool install` と `init` / `init-org`）
 - macOS / Windows / Linux で動作確認済み
 
+[1.9.1]: https://github.com/namikawa/claude-team-cost-optimizer/releases/tag/v1.9.1
 [1.9.0]: https://github.com/namikawa/claude-team-cost-optimizer/releases/tag/v1.9.0
 [1.8.1]: https://github.com/namikawa/claude-team-cost-optimizer/releases/tag/v1.8.1
 [1.8.0]: https://github.com/namikawa/claude-team-cost-optimizer/releases/tag/v1.8.0
