@@ -1,8 +1,10 @@
+import copy
 import os
 from pathlib import Path
 
 import pytest
 
+from seat_analyzer import config
 from seat_analyzer.cli import main
 from seat_analyzer.config import PACKAGE_CONFIG_PATH, load_config
 from seat_analyzer.report import Artifact
@@ -26,6 +28,34 @@ requires_symlink = pytest.mark.skipif(
 # （validate_org_name はそこで作られたデータを持ち込んだときのために全 OS で効かせる）。
 requires_posix_filenames = pytest.mark.skipif(
     os.name == "nt", reason="Windows では不正名のディレクトリを作れない")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _reuse_parsed_config():
+    """設定ファイルの YAML の解析結果を、中身が同じ間は使い回す。
+
+    多くのテストが既定の設定を読み、1 回のロードで 2 度解析する（CONFIG が既定そのものを
+    指すため）。毎回解析すると、テスト全体の計算時間の約 4 割をこれが占める。
+
+    鍵はファイルの中身なので、書き換えたファイルは読み直す。返すのは毎回独立した複製で、
+    テストが設定を書き換えてもほかのテストには残らない。読めないファイルと解析の失敗は
+    覚えず、そのつど本来の処理に渡す（エラーの内容を変えない）。
+    """
+    read = config._read_mapping
+    parsed: dict[tuple[bytes, bool], dict] = {}
+
+    def _read(path: Path, *, allow_empty: bool) -> dict:
+        try:
+            key = (path.read_bytes(), allow_empty)
+        except OSError:
+            return read(path, allow_empty=allow_empty)
+        if key not in parsed:
+            parsed[key] = read(path, allow_empty=allow_empty)
+        return copy.deepcopy(parsed[key])
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(config, "_read_mapping", _read)
+        yield
 
 
 @pytest.fixture

@@ -95,6 +95,21 @@ def test_defaults_load_without_any_override(tmp_path, monkeypatch):
     assert cfg == load_config(PACKAGE_CONFIG_PATH)
 
 
+def test_each_load_is_independent(tmp_path, monkeypatch):
+    """読み込んだ設定への書き換えは次の読み込みに残らず、ファイルの書き換えは反映される。
+
+    テストは解析の結果を使い回す（conftest の _reuse_parsed_config）。これが崩れると、
+    設定を書き換えるテストの影響がほかのテストに混ざる。
+    """
+    monkeypatch.chdir(tmp_path)
+    load_config()["seats"]["premium"]["price_usd"] = 0.0
+    assert load_config()["seats"]["premium"]["price_usd"] == 125.0
+    _override(tmp_path, "cost_basis: net_spend\n")
+    assert load_config()["cost_basis"] == "net_spend"
+    _override(tmp_path, "cost_basis: auto\n")
+    assert load_config()["cost_basis"] == "auto"
+
+
 def test_workspace_config_in_cwd_is_applied(tmp_path, monkeypatch):
     """--config 省略時はカレントの config.yaml を上書きとして使う。"""
     monkeypatch.chdir(tmp_path)
