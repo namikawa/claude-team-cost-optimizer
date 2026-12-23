@@ -19,7 +19,9 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --all-groups
       - run: uv run ruff check .
-      - run: uv run pytest
+      # CPU の数だけ並列に流す。手元の既定（`uv run pytest`）は直列のままにする。
+      # 数件だけ流すときは、並列の準備にかかる時間のほうが長いため
+      - run: uv run pytest -n auto
 
   package:
     # 配布物の検査。既定設定・テンプレート・プロンプトは .py ではないため、wheel から
