@@ -1901,9 +1901,9 @@ COLLECT_MONTH = "2026-08"
 COLLECT_TODAY = dt.date(2026, 9, 2)
 
 
-def _repo(name: str, archived: bool = False) -> dict:
-    """repository 一覧の1要素（発見が読む項目だけを持つ）。"""
-    return {"name": name, "archived": archived, "fork": False, "is_template": False}
+def _repo(name: str, archived: bool = False, fork: bool = False) -> dict:
+    """repository 一覧の1要素（発見が読む fork・is_template と、読まない archived を持つ）。"""
+    return {"name": name, "archived": archived, "fork": fork, "is_template": False}
 
 
 def _graphql(call: tuple[str, ...]) -> bool:
@@ -1993,7 +1993,7 @@ def test_collect_writes_the_cache_and_prints_one_line(
     assert out.splitlines() == [
         *progress,
         f"org-a {COLLECT_MONTH}: merged PR 0 件・コミット 0 件（今回 0 件を更新）→ {path}",
-        "  対象 repository 1 件（archived / fork / template を除外 0 件）",
+        "  対象 repository 1 件（fork / template を除外 0 件）",
     ]
     assert json.loads(path.read_text(encoding="utf-8"))["github_org"] == GH_ORG
     # 窓の数だけ検索する（対象月は5窓）。その前に repository の一覧を1回読む
@@ -2105,14 +2105,15 @@ def test_collect_saves_the_repository_listing(
     """収集は PR と一緒に repository の一覧も保存し、対象と除外の件数を出す。"""
     input_dir = _clean_org(make_input)
     config = _gh_config(tmp_path, **{"org-a": GH_ORG})
-    _stub_search(monkeypatch, repos=[_repo("repo-a"), _repo("old", archived=True)])
+    _stub_search(monkeypatch, repos=[
+        _repo("repo-a"), _repo("old", archived=True), _repo("copy", fork=True),
+    ])
 
     assert _collect(config, input_dir, "--org", "org-a") == 0
 
-    assert "対象 repository 1 件（archived / fork / template を除外 1 件）" \
-        in capsys.readouterr().out
+    assert "対象 repository 2 件（fork / template を除外 1 件）" in capsys.readouterr().out
     payload = json.loads(_cache_path(input_dir).read_text(encoding="utf-8"))
-    assert payload["repositories"] == {"names": ["repo-a"], "excluded": 1}
+    assert payload["repositories"] == {"names": ["old", "repo-a"], "excluded": 1}
 
 
 def test_collect_stops_when_the_repository_listing_fails(

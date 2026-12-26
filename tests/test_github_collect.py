@@ -9,7 +9,7 @@ members-info は対応表以外の列も持つ表なので、対応表として�
 GitHub ID の2列だけであることも固定する。
 
 probe では、gh を実行できない場合の分類と、応答の解釈（HTTP ステータス・ヘッダ・本文）を
-見る。repository の発見では、除外（archived / fork / template）と pagination のほか、
+見る。repository の発見では、除外（fork / template）と pagination のほか、
 完全な一覧を得られなかった場合に一覧を返さないことを固定する。PR の収集では、保存する
 項目が §7.6 の PR とコミットの項目だけであること・repository と number で一意になること・取り切れなかった
 窓の結果を採らないことを固定する。実際の gh もネットワークも呼ばない。issue への変換は
@@ -828,7 +828,7 @@ def _repos_path(page: int) -> str:
 
 def _repo(name: str, archived: bool = False, fork: bool = False,
           is_template: bool = False) -> dict:
-    """repository 一覧の1要素（発見が読む項目だけを持つ）。"""
+    """repository 一覧の1要素（発見が読む fork・is_template と、読まない archived を持つ）。"""
     return {
         "name": name, "archived": archived, "fork": fork, "is_template": is_template,
     }
@@ -898,8 +898,9 @@ def test_discovery_lists_the_repositories_of_one_page():
     assert gh.calls == [("api", "-i", _repos_path(1))]
 
 
-@pytest.mark.parametrize("flag", ["archived", "fork", "is_template"])
-def test_discovery_excludes_archived_forks_and_templates(flag):
+@pytest.mark.parametrize("flag", ["fork", "is_template"])
+def test_discovery_excludes_forks_and_templates(flag):
+    """fork と template は、どちらか1つの印だけでも対象から外す。"""
     gh = _FakeGh({_repos_path(1): _response([
         _repo("alpha"), _repo("beta", **{flag: True}),
     ])})
@@ -910,17 +911,30 @@ def test_discovery_excludes_archived_forks_and_templates(flag):
     assert found.complete is True
 
 
-def test_discovery_counts_every_excluded_repository():
+def test_discovery_keeps_archived_repositories():
+    """アーカイブ済みは対象に含める（動いていた月の PR を落とさない）。fork なら外す。"""
     gh = _FakeGh({_repos_path(1): _response([
         _repo("alpha"),
         _repo("beta", archived=True),
-        _repo("gamma", fork=True),
-        _repo("delta", is_template=True),
+        _repo("gamma", archived=True, fork=True),
+    ])})
+    found = discover_repositories(GH_ORG, runner=gh)
+
+    assert found.repos == ("alpha", "beta")
+    assert found.excluded == 1
+
+
+def test_discovery_counts_every_excluded_repository():
+    """除外した件数は、fork と template を合わせた数になる。"""
+    gh = _FakeGh({_repos_path(1): _response([
+        _repo("alpha"),
+        _repo("beta", fork=True),
+        _repo("gamma", is_template=True),
     ])})
     found = discover_repositories(GH_ORG, runner=gh)
 
     assert found.repos == ("alpha",)
-    assert found.excluded == 3
+    assert found.excluded == 2
 
 
 def test_discovery_needs_no_allowlist_to_find_every_repository():
@@ -965,7 +979,7 @@ def test_discovery_keeps_the_first_of_a_name_that_appears_twice():
         _repos_path(1): _response(first),
         _repos_path(2): _response([
             _repo(first[0]["name"].upper()),   # 1ページ目と同じ repository
-            _repo("beta", archived=True),
+            _repo("beta", fork=True),
             _repo("BETA"),                     # 除外した名前も再出現の判定に入れる
             _repo("gamma"),
         ]),
@@ -1030,19 +1044,18 @@ def test_discovery_drops_the_first_page_when_a_later_page_fails(second, expected
     "[{\"name\": \"alpha\"",                  # JSON として読めない
     {"repositories": []},                     # list でない
     ["alpha"],                                # 要素が dict でない
-    [{"archived": False, "fork": False, "is_template": False}],   # name が無い
-    [{"name": 1, "archived": False, "fork": False, "is_template": False}],
+    [{"fork": False, "is_template": False}],  # name が無い
+    [{"name": 1, "fork": False, "is_template": False}],
     [_repo("")],                              # 空の名前
     [_repo(".")],                             # パスとして意味を持つ名前
     [_repo("..")],
     [_repo("owner/alpha")],                   # 名前ではなく full_name
     [_repo("a" * 101)],                       # 100 文字を超える
     [_repo("サンプル")],                        # ASCII 以外
-    [{"name": "alpha", "fork": False, "is_template": False}],       # archived が無い
-    [{"name": "alpha", "archived": False, "is_template": False}],   # fork が無い
-    [{"name": "alpha", "archived": False, "fork": False}],          # is_template が無い
-    [{"name": "alpha", "archived": "false", "fork": False, "is_template": False}],
-    [{"name": "alpha", "archived": 0, "fork": False, "is_template": False}],
+    [{"name": "alpha", "is_template": False}],                      # fork が無い
+    [{"name": "alpha", "fork": False}],                             # is_template が無い
+    [{"name": "alpha", "fork": "false", "is_template": False}],
+    [{"name": "alpha", "fork": 0, "is_template": False}],
 ])
 def test_discovery_rejects_a_body_it_cannot_read(body):
     """除外の判断材料が欠けた一覧はそのまま使わない（読めない要素だけを飛ばさない）。"""

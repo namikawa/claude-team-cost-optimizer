@@ -32,7 +32,7 @@ Organization の参照可否だけを調べ、PR も repository も取得しな�
 だけで、警告にするかどうかと文面は消費側（`data_quality`）が決める。
 
 3つ目は Organization 内の repository の発見（設計書 §15.3）。取るのは repository の
-メタデータ（名前と、archived / fork / template の印）だけで、PR も title もコードも
+メタデータ（名前と、fork / template の印）だけで、PR も title もコードも
 取得しない。対象は参照できる範囲そのままなので、手で書き並べた allowlist を要さない。
 返すのは全ページを読み切れた場合の完全な一覧に限り、途中で失敗した場合は名前を返さず
 理由だけを返す（部分的な一覧を完全な一覧として集計させないため）。probe と同じく、
@@ -872,9 +872,10 @@ def _probe_org(run: Runner, github_org: str) -> GhOrgAccess:
 _REPOS_PER_PAGE = 100
 _MAX_REPO_PAGES = 1000
 
-# 参考指標の対象から外す repository の印。archived は更新が止まった記録、fork は
-# 他所のコードの複製、template は雛形で、いずれも PR の実績として読む対象ではない
-_EXCLUDED_FLAGS = ("archived", "fork", "is_template")
+# 参考指標の対象から外す repository の印。fork は他所のコードの複製、template は雛形で、
+# いずれも PR の実績として読む対象ではない。アーカイブ済みは外さない。PR は merge された
+# 月で数えるので、収集までにアーカイブされても、動いていた月の実績であることは変わらない
+_EXCLUDED_FLAGS = ("fork", "is_template")
 
 
 @dataclass(frozen=True)
@@ -883,7 +884,7 @@ class RepoDiscovery:
 
     repos は除外を通過した名前で、表記は API が返したまま。小文字比較で重複がなく、
     小文字比較の昇順に並ぶ（同じ応答からは常に同じ並びになる）。excluded は
-    archived / fork / template で除外した件数。
+    fork / template で除外した件数。
 
     status は最後に読んだ応答の HTTP ステータス、failure は gh を使えなかった理由。
     完全な一覧を得られなかった場合は repos を空にする（`complete`）。
@@ -936,7 +937,7 @@ def _repo_page(body: str) -> list[tuple[str, bool]] | None:
     """repository 一覧の応答本文を (名前, 除外するか) の並びにする（読めなければ None）。
 
     要素を1つでも解釈できなければ、そのページ全体を読めなかったものとして扱う。読めない
-    要素だけを飛ばすと、除外の印を読めなかった archived や fork の repository が対象へ
+    要素だけを飛ばすと、除外の印を読めなかった fork や template の repository が対象へ
     混ざる（応答の形が変わった兆候でもあるので、静かに続けない）。
     """
     try:
@@ -966,7 +967,7 @@ def discover_repositories(
 
     取るのは repository のメタデータ（名前と除外の印）だけで、PR もコードも取得しない。
     参照できる範囲は token の権限がそのまま決めるため、対象を手で書き並べた allowlist は
-    要らない。archived / fork / template は除外し、件数だけを残す。
+    要らない。fork / template は除外し、件数だけを残す。アーカイブ済みは対象に含める。
 
     返すのは全ページを読み切れた場合の完全な一覧に限る。途中で失敗した場合は repos を
     空にして理由（status か failure）だけを返す——部分的な一覧を完全な一覧として集計
@@ -1497,7 +1498,7 @@ class PrCollection:
     両方で表す（片方だけが立つ状態を作らない）。
 
     repository_count は集計の対象にした repository の数、excluded_repository_count は
-    archived / fork / template として除外した数（どちらも渡された一覧そのままの値）。
+    fork / template として除外した数（どちらも渡された一覧そのままの値）。
     commit_total は保存したコミットの件数（PR 間の重複は除かない）。refreshed_schema は
     schema 1 の PR と完了済みの窓を引き継がずに取り直したことを表す。
     """

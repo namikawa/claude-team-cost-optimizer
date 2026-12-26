@@ -1302,7 +1302,7 @@ def _run_collect(args: argparse.Namespace) -> int:
     )
     print(
         f"  対象 repository {collected.repository_count} 件"
-        f"（archived / fork / template を除外 {collected.excluded_repository_count} 件）"
+        f"（fork / template を除外 {collected.excluded_repository_count} 件）"
     )
     if collected.failure is not None:
         reason = _COLLECT_FAILURE_TEXT[collected.failure]
