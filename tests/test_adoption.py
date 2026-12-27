@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from seat_analyzer import adoption, cli
+from seat_analyzer import adoption, month_materials
 from seat_analyzer.adoption import (
     GITHUB_NOT_CONFIGURED,
     OTEL_NOT_CONFIGURED,
@@ -247,9 +247,9 @@ def test_seat_holders_are_the_github_subjects(make_input, tmp_path, monkeypatch)
     assert seat_holders(result) == {
         "amy@x.jp": ("standard", "premium"), "bo@x.jp": ("premium",), "cy@x.jp": ("premium",),
     }
-    assert cli._github_subjects(result) == frozenset(seat_holders(result))
+    assert month_materials.github_subjects(result) == frozenset(seat_holders(result))
     monkeypatch.setattr(adoption, "seat_holders", lambda _: {"only@x.jp": ("premium",)})
-    assert cli._github_subjects(result) == frozenset({"only@x.jp"})
+    assert month_materials.github_subjects(result) == frozenset({"only@x.jp"})
 
 
 # ---------------------------------------------------------------- GitHub の列

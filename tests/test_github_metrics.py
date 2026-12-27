@@ -48,6 +48,7 @@ from seat_analyzer.github_metrics import (
     SubjectPr,
     UserCommitMetrics,
     UserPrMetrics,
+    attributed_prs,
     commit_metrics,
     has_commits,
     lead_time_hours,
@@ -1640,7 +1641,8 @@ def _subject_inputs() -> tuple[PrCache, GithubMembers, RepoDiscovery, frozenset[
     """5つの区分の PR がそろった入力（対象者は user1 と user2）。
 
     user1（octocat）の PR 2件と user2（example-user）の PR 1件だけが対象者の PR で、ほかは
-    対象外 repository・削除済みの作成者・Bot・対象者でない作成者・対応表に無い作成者。
+    対象外 repository・削除済みの作成者・Bot（login が対象者と同じものを含む）・対象者でない
+    作成者・対応表に無い作成者。
     """
     return (
         _cache((
@@ -1652,6 +1654,7 @@ def _subject_inputs() -> tuple[PrCache, GithubMembers, RepoDiscovery, frozenset[
             _pr(number=6, author_login="example-bot[bot]", author_type=BOT_AUTHOR_TYPE),
             _hours_pr(7, 4, author_login="no-seat-user"),
             _hours_pr(8, 6, author_login="ghost-writer"),
+            _pr(number=9, author_login="octocat", author_type=BOT_AUTHOR_TYPE),
         )),
         _members(
             _link("user2@example.com", "example-user"),
@@ -1661,6 +1664,19 @@ def _subject_inputs() -> tuple[PrCache, GithubMembers, RepoDiscovery, frozenset[
         _repos("repo-a"),
         frozenset({"user1@example.com", "user2@example.com"}),
     )
+
+
+def test_attributed_prs_return_the_original_prs_in_email_then_cache_order():
+    """対象者の PR だけを、email とキャッシュの順で要素を作り直さずに返す。"""
+    inputs = _subject_inputs()
+    cache = inputs[0]
+    pairs = attributed_prs(*inputs)
+    assert [email for email, _ in pairs] == [
+        "user1@example.com", "user1@example.com", "user2@example.com",
+    ]
+    assert pairs[0][1] is cache.prs[0]
+    assert pairs[1][1] is cache.prs[2]
+    assert pairs[2][1] is cache.prs[1]
 
 
 def test_subject_prs_are_the_prs_counted_per_person():

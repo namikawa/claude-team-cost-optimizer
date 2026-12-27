@@ -24,15 +24,16 @@ P75 / P90 の3点に件数を添えたもので、件数の下限は設けない
 1件の PR は必ず1つの区分に入る——個人別の件数・対象者に当たらない作成者・Bot・削除済みの
 アカウント・対象外 repository の5つで、先に該当した区分に入れる。区分の合計がキャッシュの
 全件数に一致することを値オブジェクトが検査するので、どこかの区分から静かに漏れた PR は
-結果を作る時点で落ちる。区分の判定は1か所（`_pr_bucket`）にあり、対象者の PR ごとの値
-（`subject_prs`）も同じ判定を使うので、人ごとの件数と同じ PR の集合を返す。
+結果を作る時点で落ちる。区分の判定は1か所（`_pr_bucket`）にあり、対象者へ帰属する PR
+（`attributed_prs`）と PR ごとの値（`subject_prs`）も同じ判定を使うので、人ごとの件数と
+同じ PR の集合を返す。
 
 Bot が作った PR は個人の実績ではないので個人別の集計から外す（`author_type` が
 `BOT_AUTHOR_TYPE` の PR）。対象者に当たらない作成者の PR も外すが、外した分は件数と人数
-だけを残し、login は結果のどこにも持たせない。対象者の外にいる人はこの組織のメンバーとは
-限らず、その名前はこの組織の資料に載せる対象ではないため、結果にも警告にも写さない
-（設計書 §15.6 の「個人ランキングを作らない」とも整合する）。件数を黙って落とさないよう、
-外した分は警告に出す。
+だけを残す。対象者の外にいる人はこの組織のメンバーとは限らず、その名前はこの組織の
+資料に載せる対象ではないため、login は集計結果にも警告にも写さない（設計書 §15.6 の
+「個人ランキングを作らない」とも整合する）。件数を黙って落とさないよう、外した分は警告に
+出す。`attributed_prs` が返すキャッシュ内の PR は、計算の途中で使う材料。
 
 repository の一覧が完全でない結果では集計しない（`RepoDiscovery.complete`）。部分的な
 一覧で照合すると、一覧に載らなかった repository の PR が「対象外」へ流れ、参考指標が
@@ -623,6 +624,28 @@ class SubjectPr:
             raise ValueError(f"additions には0以上の整数が必要です: {self.additions!r}")
 
 
+def attributed_prs(
+    cache: PrCache,
+    members: GithubMembers,
+    repos: RepoDiscovery,
+    subjects: frozenset[str],
+) -> tuple[tuple[str, CachedPr], ...]:
+    """対象者の email と、その人へ帰属するキャッシュ内の PR の組。
+
+    `pr_metrics` と同じ入力の検査と区分の判定を通し、件数に数える PR だけを返す。
+    並びは email の昇順で、同じ人の中はキャッシュの順。repository や merge の日時も
+    計算に使えるよう、キャッシュの要素をそのまま返す。
+    """
+    known_repos, linked, _ = _linked_inputs(cache, members, repos, subjects)
+    pairs = [
+        (linked[pr.author_login.lower()].email, pr)
+        for pr in cache.prs
+        if _pr_bucket(pr, known_repos, linked) is _PrBucket.SUBJECT
+    ]
+    # sorted は安定なので、同じ人の中はキャッシュの並び（repository・番号の順）のまま
+    return tuple(sorted(pairs, key=lambda pair: pair[0]))
+
+
 def subject_prs(
     cache: PrCache,
     members: GithubMembers,
@@ -639,18 +662,14 @@ def subject_prs(
     人ごとの中央値は足し合わせられないので、集まりの lead time と PR の大きさはこの値の
     集合から出す（設計書 §27.5）。警告は返さない（同じ入力の `pr_metrics` が出す）。
     """
-    known_repos, linked, _ = _linked_inputs(cache, members, repos, subjects)
-    values = [
+    return tuple(
         SubjectPr(
-            email=linked[pr.author_login.lower()].email,
+            email=email,
             lead_time_hours=lead_time_hours(pr),
             additions=pr.additions,
         )
-        for pr in cache.prs
-        if _pr_bucket(pr, known_repos, linked) is _PrBucket.SUBJECT
-    ]
-    # sorted は安定なので、同じ人の中はキャッシュの並び（repository・番号の順）のまま
-    return tuple(sorted(values, key=lambda value: value.email))
+        for email, pr in attributed_prs(cache, members, repos, subjects)
+    )
 
 
 @dataclass(frozen=True)

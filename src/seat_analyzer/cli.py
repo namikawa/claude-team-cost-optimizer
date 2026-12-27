@@ -10,13 +10,11 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 from . import (
     adoption,
     analyze,
-    calendar_months,
     claude_export,
     claude_receipts,
     data_quality,
@@ -25,8 +23,8 @@ from . import (
     github_collect,
     github_metrics,
     ingest,
+    month_materials,
     otel_collect,
-    otel_metrics,
     public_text,
     report,
     seat_changes,
@@ -1045,12 +1043,14 @@ def _run_analyze(args: argparse.Namespace) -> int:
             notices = _stale_evidence_notices(result, org_output)
         metrics: github_metrics.GithubMetrics | None = None
         commits: github_metrics.CommitMetrics | None = None
-        caches: _PrCaches | None = None
-        loaded: _GithubMonthLoad | None = None
+        caches: month_materials.PrCaches | None = None
+        loaded: month_materials.GithubMonthLoad | None = None
         if org in gated:
-            caches = _PrCaches(org_input / github_collect.PR_CACHE_DIRNAME, gated[org])
-            loaded = _load_github_month(
-                org_input, month, cfg, caches, _github_subjects(result)
+            caches = month_materials.PrCaches(
+                org_input / github_collect.PR_CACHE_DIRNAME, gated[org],
+            )
+            loaded = month_materials.load_github_month(
+                org_input, month, cfg, caches, month_materials.github_subjects(result)
             )
             metrics, commits, github_notices = _write_github_summary(
                 org, org_output, month, loaded, paths,
@@ -1065,8 +1065,11 @@ def _run_analyze(args: argparse.Namespace) -> int:
             # 人 × 月・チーム × 月の表とレポートは組織の担当者へ共有しない資料なので、組織の
             # 出力ディレクトリではなく reports/summary/ に書く（考察の資料・混入チェックの
             # 対象にもしない）
+            analyzed = month_materials.analyze_months(
+                org_input, result, cfg, caches=caches, target=loaded,
+            )
             adoption_paths, adoption_annotations, adoption_notices = _write_adoption_outputs(
-                org, org_input, output_dir, result, cfg, caches, loaded,
+                output_dir, result, analyzed,
             )
             paths.update(adoption_paths)
             annotations.update(adoption_annotations)
@@ -2858,125 +2861,19 @@ def _stale_evidence_notices(
     ]
 
 
-def _github_subjects(result: analyze.OrgAnalysisResult) -> frozenset[str]:
-    """GitHub の参考値の対象者（その月にこの組織でシートを持つ人）の email。
-
-    分析が採用したメンバー一覧で standard / premium と確認できた人で、複数 workspace の
-    組織は分析した workspace のどれかで持てば入る（分析から飛ばした workspace は見ない）。
-    未割当・シート不明（members に居ない人を含む）は入れない。定義は人 × 月の表の行と
-    同じ `adoption.seat_holders` が持つ（同じ判定を2か所に書かない）。
-    """
-    return frozenset(adoption.seat_holders(result))
-
-
-class _PrCaches:
-    """1組織の PR キャッシュを、同じ実行の中で月ごとに1度だけ読む。
-
-    github-summary の前の月の読み込みと、人 × 月の表の各月の読み込みが同じ月を指すので、
-    読んだ結果を使い回す。読めないキャッシュの ValueError は覚えずにそのまま伝える
-    （次に同じ月を読めばもう一度止まる）。
-    """
-
-    def __init__(self, cache_dir: Path, github_org: str) -> None:
-        self._cache_dir = cache_dir
-        self._github_org = github_org
-        self._loaded: dict[str, github_collect.PrCache | None] = {}
-
-    def get(self, month: str) -> github_collect.PrCache | None:
-        """その月のキャッシュ（ファイルが無ければ None）。"""
-        if month not in self._loaded:
-            path = github_collect.pr_cache_path(self._cache_dir, month)
-            self._loaded[month] = (
-                github_collect.load_pr_cache(self._cache_dir, month, self._github_org)
-                if path.is_file() else None
-            )
-        return self._loaded[month]
-
-
-@dataclass(frozen=True)
-class _GithubMonthLoad:
-    """GitHub の1か月分の材料（github-summary と人 × 月の表が共有する）。
-
-    cache はその月のキャッシュで、ファイルが無ければ None。members・metrics はキャッシュが
-    repository の一覧を持つときだけ値を持ち、commits はさらにキャッシュがコミットを持つ
-    ときだけ値を持つ。lookback は前の月のキャッシュが揃わなかった月とその理由（月の
-    昇順に並べる前の、読んだ順）で、github-summary の通知の材料。previous_readable は
-    直前の月（暦で1つ前）のキャッシュを、月をまたぐ重複の除外に使えたか。
-    """
-
-    cache: github_collect.PrCache | None = None
-    members: github_collect.GithubMembers | None = None
-    metrics: github_metrics.GithubMetrics | None = None
-    commits: github_metrics.CommitMetrics | None = None
-    lookback: tuple[tuple[str, str], ...] = ()
-    previous_readable: bool = False
-
-
-def _load_github_month(
-    org_input: Path,
-    month: str,
-    cfg: dict,
-    caches: _PrCaches,
-    subjects: frozenset[str],
-) -> _GithubMonthLoad:
-    """GitHub の1か月分の材料を読み、PR とコミットを集計する。
-
-    材料は collect が保存したキャッシュだけで、gh もネットワークも呼ばない（同じ
-    キャッシュからは常に同じ内容になり、オフラインでも分析が完走する）。キャッシュが
-    無い月と repository の一覧が無いキャッシュでは、対応表も読まずに集計の無い材料を
-    返す。壊れたキャッシュは `load_pr_cache` の ValueError がそのまま伝わり、実行が
-    エラーで止まる（黙って参考値を落とさない）。subjects は対象者の email
-    （`_github_subjects`）。
-    """
-    cache = caches.get(month)
-    if cache is None or cache.repositories is None:
-        return _GithubMonthLoad(cache=cache)
-
-    members = github_collect.load_github_members(org_input, cfg, month)
-    metrics = github_metrics.pr_metrics(
-        cache, members, cache.repositories, subjects
-    )
-    earlier: list[github_collect.PrCache] = []
-    reasons: list[tuple[str, str]] = []
-    if github_metrics.has_commits(cache):
-        previous_month = month
-        for _ in range(cfg["github"]["commit_lookback_months"]):
-            previous_month = calendar_months.previous_month(previous_month)
-            previous = caches.get(previous_month)
-            if previous is None:
-                reasons.append((previous_month, "無い"))
-                continue
-            if not github_metrics.has_commits(previous):
-                reasons.append((previous_month, "コミットを持たない"))
-                continue
-            earlier.append(previous)
-            if not previous.complete:
-                reasons.append((previous_month, "収集が完了していない"))
-    commits = github_metrics.commit_metrics(
-        cache, members, cache.repositories, subjects, earlier=tuple(earlier),
-        large_commit_lines=cfg["github"]["large_commit_lines"],
-    )
-    return _GithubMonthLoad(
-        cache=cache, members=members, metrics=metrics, commits=commits,
-        lookback=tuple(reasons),
-        previous_readable=calendar_months.previous_month(month)
-        in {previous.month for previous in earlier},
-    )
-
-
 def _write_github_summary(
     org: str,
     org_output: Path,
     month: str,
-    loaded: _GithubMonthLoad,
+    loaded: month_materials.GithubMonthLoad,
     paths: dict[str, Path],
 ) -> tuple[
     github_metrics.GithubMetrics | None, github_metrics.CommitMetrics | None, list[str],
 ]:
     """GitHub の参考値を書き、出力一覧へ加える（report などの成果物には触れない）。
 
-    loaded は `_load_github_month` で読んだ対象月の材料。書けない場合は何も書かず、理由と
-    次の一手を通知で返す。
+    loaded は `month_materials.load_github_month` で読んだ対象月の材料。書けない場合は何も
+    書かず、理由と次の一手を通知で返す。
     """
     command = f"collect --org {org} --source github --month {month}"
     if loaded.cache is None:
@@ -3013,156 +2910,45 @@ def _write_github_summary(
     ]
 
 
-def _adoption_github(
-    org_input: Path,
-    month: str,
-    cfg: dict,
-    loaded: _GithubMonthLoad | None,
-    subjects: frozenset[str],
-) -> adoption.GithubMonth:
-    """人 × 月・チーム × 月の表に写す、その月の GitHub の材料（loaded が None なら GitHub
-    分析の無い組織）。
-
-    キャッシュが無い月も対応表は読む（github_id の列は材料の状態によらず書くため）。
-    コミットの集計は状態が ok の月だけ写す（直前の月が読めない月の値は github-summary には
-    書くが、表には写さない。設計書 §27.8）。PR の集計がある月は、同じキャッシュ・対応表・
-    対象者（subjects）から PR ごとの値も作る（チーム × 月の表の PR の大きさと lead time の
-    材料。キャッシュは読み直さない）。
-    """
-    if loaded is None:
-        return adoption.GITHUB_NOT_CONFIGURED
-    cache = loaded.cache
-    members = (
-        loaded.members if loaded.members is not None
-        else github_collect.load_github_members(org_input, cfg, month)
-    )
-    state = adoption.github_data_state(
-        configured=True,
-        has_cache=cache is not None,
-        has_repository_list=cache is not None and cache.repositories is not None,
-        has_commits=cache is not None and github_metrics.has_commits(cache),
-        previous_readable=loaded.previous_readable,
-        lookback_months=cfg["github"]["commit_lookback_months"],
-    )
-    prs = None
-    if loaded.metrics is not None:
-        prs = github_metrics.subject_prs(cache, members, cache.repositories, subjects)
-    return adoption.GithubMonth(
-        state=state,
-        members=members,
-        metrics=loaded.metrics,
-        commits=loaded.commits if state is adoption.GithubData.OK else None,
-        cache_complete=None if cache is None else cache.complete,
-        prs=prs,
-    )
-
-
-def _adoption_otel(
-    org_input: Path, result: analyze.OrgAnalysisResult, cfg: dict,
-    target: otel_collect.OtelTarget | None,
-) -> tuple[adoption.OtelMonth, str | None]:
-    """doctor と同じ判定から月の材料と、キャッシュを読めない場合の理由を返す。"""
-    if target is None:
-        return adoption.OTEL_NOT_CONFIGURED, None
-    workspaces = [org_input / name for name in result.workspaces] if result.nested else [org_input]
-    checked = data_quality.otel_month_check(
-        org_input, result.month, cfg, result.org, target, workspaces,
-    )
-    if not checked.spend_confirmed:
-        return adoption.OtelMonth(adoption.OtelData.SPEND_UNCONFIRMED, None, None), None
-    if checked.unreadable is not None:
-        return adoption.OtelMonth(adoption.OtelData.UNREADABLE, None, None), checked.unreadable
-    if checked.cache is None:
-        return adoption.OtelMonth(adoption.OtelData.NO_CACHE, None, None), None
-    return adoption.OtelMonth(
-        adoption.OtelData.OK, otel_metrics.person_usage(checked.cache),
-        {user.email: user.status for user in checked.coverage.users},
-    ), None
-
-
 def _write_adoption_outputs(
-    org: str,
-    org_input: Path,
     output_dir: Path,
     result: analyze.OrgAnalysisResult,
-    cfg: dict,
-    caches: _PrCaches | None,
-    target: _GithubMonthLoad | None,
+    analyzed: month_materials.AnalyzedMonths,
 ) -> tuple[dict[str, Path], dict[str, str], list[str]]:
     """人 × 月・チーム × 月の表と、その2つの表の行から作るレポートを `reports/summary/` に
     書き、出力一覧の種別 → 書いた先・種別 → 添え書き・通知を返す。
 
-    月は入力に spend がある月のうち対象月以前（対象月は常に含める）。対象月は分析済みの
-    result と github-summary の材料 target を使い回し、過去の月はその月を対象月として
-    分析し直す（判定の版に依らない値だけを使うので既定の引数で呼ぶ）。各月の対象者と
-    GitHub の集計は、その月の分析結果から決める（その月の github-summary と同じ値になる）。
-    月ごとの分析の回し直しと GitHub の材料の読み込みは1回だけ行い、2つの表を同じ月の集合・
-    同じ人 × 月の行から作る。レポートは2つの表に書いたのと同じ行から作る（レポートのために
-    読み直さない）。管轄外の検知の連続月数には、昇順で作った材料のうち暦で1つ前の月だけを
-    渡す（飛ばした月・入力に無い月で連続を途切れさせる）。
-
-    過去の月の分析が入力の欠けや不整合（FileNotFoundError・ValueError）で止まったら、その月を
-    飛ばして通知を1件足し、残りの月を続ける（飛ばした月はどちらの表にも行を作らない）。過去の
-    月の分析の警告は返さない。caches は GitHub 分析の無い組織では None。
+    2つの表は同じ月の集合と人 × 月の行から作り、レポートは2つの表に書いたのと同じ行から
+    作る。飛ばした月と OpenTelemetry の材料の状態・読めなかった理由から通知文を作る。
     """
-    months = sorted(
-        {m for m in ingest.discover_org_months(org_input) if m <= result.month}
-        | {result.month}
-    )
-    materials: list[adoption.MonthInputs] = []
-    notices: list[str] = []
-    otel_target = otel_collect.gated_orgs(cfg).get(org)
-    otel_no_cache: list[str] = []
-    otel_unreadable: list[str] = []
-    for month in months:
-        if month == result.month:
-            month_result, loaded = result, target
-        else:
-            try:
-                month_result = analyze.analyze_org(org_input, month, cfg, org)
-            except (FileNotFoundError, ValueError) as exc:
-                notices.append(
-                    f"adoption-people・adoption-teams は {month} の行を書きません"
-                    f"（{month} を対象月として分析できないため: {exc}）"
-                )
-                continue
-        subjects = _github_subjects(month_result)
-        if month != result.month:
-            loaded = None if caches is None else _load_github_month(
-                org_input, month, cfg, caches, subjects
-            )
-        github = _adoption_github(org_input, month, cfg, loaded, subjects)
-        otel, unreadable = _adoption_otel(org_input, month_result, cfg, otel_target)
-        if otel.state is adoption.OtelData.NO_CACHE and month == result.month:
-            otel_no_cache.append(
-                f"{month} の OpenTelemetry のキャッシュが無いため、"
-                "adoption-people・adoption-teams の OpenTelemetry の値は空欄です"
-                f"（`collect --org {org} --source otel --month {month}` で取得してから"
-                "分析し直すと入ります）"
-            )
-        if otel.state is adoption.OtelData.UNREADABLE:
-            otel_unreadable.append(
-                f"{month} の OpenTelemetry のキャッシュを読めないため、"
-                "adoption-people・adoption-teams の OpenTelemetry の値は空欄です: "
-                f"{unreadable}"
-            )
-        previous = (
-            materials[-1]
-            if materials and materials[-1].month == calendar_months.previous_month(month)
-            else None
+    org = result.org
+    notices = [
+        f"adoption-people・adoption-teams は {month} の行を書きません"
+        f"（{month} を対象月として分析できないため: {reason}）"
+        for month, reason in analyzed.skipped
+    ]
+    materials = [month.inputs for month in analyzed.months]
+    if materials[-1].otel_data is adoption.OtelData.NO_CACHE:
+        month = result.month
+        notices.append(
+            f"{month} の OpenTelemetry のキャッシュが無いため、"
+            "adoption-people・adoption-teams の OpenTelemetry の値は空欄です"
+            f"（`collect --org {org} --source otel --month {month}` で取得してから"
+            "分析し直すと入ります）"
         )
-        materials.append(adoption.month_inputs(
-            month_result, github, otel=otel,
-            outside_org_min_lines=cfg["adoption"]["outside_org_min_lines"], previous=previous,
-        ))
+    notices.extend(
+        f"{month.inputs.month} の OpenTelemetry のキャッシュを読めないため、"
+        "adoption-people・adoption-teams の OpenTelemetry の値は空欄です: "
+        f"{month.otel_unreadable}"
+        for month in analyzed.months
+        if month.inputs.otel_data is adoption.OtelData.UNREADABLE
+    )
 
     covered = [material.month for material in materials]
     span = covered[0] if len(covered) == 1 else f"{covered[0]}〜{covered[-1]}"
     people_rows = [row for material in materials for row in material.rows]
     team_rows = adoption.group_rows(materials)
 
-    notices.extend(otel_no_cache)
-    notices.extend(otel_unreadable)
     excluded = [
         f"{row.month}: {row.otel_excluded_people} 名" for row in team_rows
         if row.scope is adoption.GroupScope.ORGANIZATION and row.otel_excluded_people
