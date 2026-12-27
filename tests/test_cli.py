@@ -21,6 +21,7 @@ from seat_analyzer import (
     analyze,
     claude_export,
     claude_receipts,
+    cross_org,
     data_quality,
     decision_evidence,
     github_collect,
@@ -45,6 +46,7 @@ from seat_analyzer.report import (
     ADOPTION_PEOPLE,
     ADOPTION_REPORT,
     ADOPTION_TEAMS,
+    CROSS_ORG_DATA,
     DASHBOARD,
     DECISION_EVIDENCE,
     DETAILS,
@@ -7158,3 +7160,144 @@ def test_collect_receipt_hides_an_invalid_filename(receipt_env, capsys):
     assert invalid not in captured.out + captured.err
     assert "MARKERTOKEN" not in captured.out + captured.err
     assert not env.output_dir.exists()
+
+
+def _cross_org_args(input_dir, output_dir):
+    return [
+        "cross-org", "--config", CONFIG, "--month", "2026-06",
+        "--input-dir", str(input_dir), "--output-dir", str(output_dir),
+    ]
+
+
+def test_cross_org_cli_writes_data_and_displays_issues(make_input, tmp_path, monkeypatch, capsys):
+    """正式分析の警告は出さず、注意に月と組織の合う失敗理由を添え、同じバイト列を書き直す。"""
+    month = "2026-06"
+    row = spend_row("member@x.jp", 1.0)
+    failures = {
+        ("org-a", "2026-05"): "合成のエラーA",
+        ("org-b", "2026-04"): "合成のエラーB",
+    }
+    for org, old in failures:
+        input_dir = make_input(
+            {old: [row], month: [row]}, ["member@x.jp,Standard"], month, org=org,
+        )
+    make_input({"2026-05": [row]}, org="org-c")
+    original = analyze.analyze_org
+
+    def analyze_with_failures(source, month, cfg, org):
+        if (org, month) in failures:
+            raise ValueError(failures[org, month])
+        result = original(source, month, cfg, org)
+        result.warnings.append("正式分析の警告")
+        return result
+
+    def unexpected_v2(*args, **kwargs):
+        pytest.fail("cross-org は V2 判定を行わない")
+
+    monkeypatch.setattr(analyze, "analyze_org", analyze_with_failures)
+    monkeypatch.setattr(decision_evidence, "evaluate_org", unexpected_v2)
+    output_dir = tmp_path / "reports"
+    args = _cross_org_args(input_dir, output_dir)
+    path = output_dir / "summary" / "cross-org-data-202606.json"
+    assert main(args) == 0
+    before = path.read_bytes()
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    blank = "この月の席と利用の値を空欄にしました"
+    assert captured.out == (
+        "=== 組織をまたいだ分析 2026-06 ===\n"
+        "対象: 2 組織（org-a・org-b）\n"
+        "\n--- 注意 ---\n"
+        f"  ! org-b: 2026-04 を分析できないため、{blank}（合成のエラーB）\n"
+        f"  ! org-a: 2026-05 を分析できないため、{blank}（合成のエラーA）\n"
+        f"  ! org-b: 2026-05 の支出レポートが無いため、{blank}\n"
+        "  ! org-c: 2026-06 の支出レポートがまだ無いため、この組織を分析から外しました\n"
+        f"\n--- 出力 ---\n  数値: {path}\n"
+    )
+    assert main(args) == 0
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("flags", [[], ["--org", "org-a"], ["--preview"]])
+def test_cross_org_cli_rejects_missing_month_or_unsupported_options(flags):
+    """月の省略と組織の絞り込み・速報の指定は引数エラーにする。"""
+    month = ["--month", "2026-06"] if flags else []
+    with pytest.raises(SystemExit) as exc:
+        main(["cross-org", *month, *flags])
+    assert exc.value.code == 2
+
+
+def test_cross_org_cli_rejects_invalid_month(make_input, tmp_path, capsys):
+    """形の不正な対象月は終了コード1で知らせる。"""
+    input_dir = make_input({"2026-06": [spend_row("member@x.jp", 1.0)]}, org="org-a")
+    args = _cross_org_args(input_dir, tmp_path / "reports")
+    args[args.index("--month") + 1] = "2026-13"
+    assert main(args) == 1
+    assert "対象月の形式が不正" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("has_previous", [False, True])
+def test_cross_org_cli_all_excluded_preserves_previous_data(
+    make_input, tmp_path, capsys, has_previous,
+):
+    """残る組織が無ければ注意を表示し、既存ファイルを保持する。"""
+    input_dir = make_input({"2026-05": [spend_row("member@x.jp", 1.0)]}, org="org-a")
+    output = tmp_path / "reports"
+    path = CROSS_ORG_DATA.path(output, "2026-06")
+    if has_previous:
+        path.parent.mkdir(parents=True)
+        path.write_text("前の結果\n", encoding="utf-8", newline="\n")
+
+    assert main(_cross_org_args(input_dir, output)) == 1
+    captured = capsys.readouterr()
+    assert captured.out.startswith("=== 組織をまたいだ分析 2026-06 ===\n")
+    assert "\n--- 注意 ---\n" in captured.out
+    assert "org-a: 2026-06 の支出レポートがまだ無いため" in captured.out
+    assert "対象:" not in captured.out
+    assert "--- 出力 ---" not in captured.out
+    assert "2026-06 の支出レポートが1か月分そろった組織がありません" in captured.err
+    if has_previous:
+        assert path.read_text(encoding="utf-8") == "前の結果\n"
+    else:
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("has_previous", [False, True])
+def test_cross_org_cli_failure_in_later_organization_preserves_data(
+    make_input, tmp_path, capsys, has_previous,
+):
+    """後の組織で分析が止まれば、先の組織の結果だけで置換しない。"""
+    month = "2026-06"
+    spend = {month: [spend_row("member@x.jp", 1.0)]}
+    input_dir = make_input(spend, ["member@x.jp,Standard"], month, org="org-a")
+    make_input(spend, org="org-b")
+    output = tmp_path / "reports"
+    path = CROSS_ORG_DATA.path(output, month)
+    if has_previous:
+        path.parent.mkdir(parents=True)
+        path.write_text("前の結果\n", encoding="utf-8", newline="\n")
+
+    assert main(_cross_org_args(input_dir, output)) == 1
+    assert "org-b:" in capsys.readouterr().err
+    if has_previous:
+        assert path.read_text(encoding="utf-8") == "前の結果\n"
+    else:
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("mode", [[], ["--preview", "--days", "30"]])
+def test_analyze_does_not_build_cross_org_data(make_input, tmp_path, monkeypatch, mode):
+    """正式分析と速報からは組織をまたいだ集計を呼ばない。"""
+    month = "2026-06"
+    input_dir = make_input(
+        {month: [spend_row("member@x.jp", 1.0)]},
+        ["member@x.jp,Standard"], month, org="org-a",
+    )
+
+    def unexpected_build(*args, **kwargs):
+        pytest.fail("analyze が cross_org.build を呼びました")
+
+    monkeypatch.setattr(cross_org, "build", unexpected_build)
+    rc, output = _run(input_dir, tmp_path, "--month", month, *mode)
+    assert rc == 0
+    assert not list(output.rglob("cross-org-data-*.json"))

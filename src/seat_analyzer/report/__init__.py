@@ -11,6 +11,9 @@ GitHub の参考値（github-summary）も上の5種とは別で、GitHub 分析
 人 × 月の表（adoption-people）・チーム × 月の表（adoption-teams）と、その2つの表の行から
 作るレポート（adoption-report）は組織の担当者へ共有する成果物の外にあり、
 `reports/summary/` へ書く（adoption.enabled の組織の正式分析だけ）。
+
+組織をまたいだ分析の数値（cross-org-data）は cross-org が全組織で月に1つ、
+`reports/summary/` に書く。組織別の成果物の名前とは異なり、組織名を付けない。
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ from .adoption_csv import (
     write_adoption_teams,
 )
 from .adoption_html import write_adoption_report
+from .cross_org_json import write_cross_org_data
+from .cross_org_text import cross_org_issue_text
 from .csv_out import write_csv
 from .details import write_details
 from .document import WriteResult, discussion_body, document_body, write_discussion
@@ -42,6 +47,7 @@ from .naming import (
     ADOPTION_PEOPLE,
     ADOPTION_REPORT,
     ADOPTION_TEAMS,
+    CROSS_ORG_DATA,
     DASHBOARD,
     DECISION_EVIDENCE,
     DETAILS,
@@ -77,6 +83,8 @@ __all__ = [  # noqa: RUF022
     "write_adoption_teams",
     "ADOPTION_TEAMS_COLUMNS",
     "write_adoption_report",
+    "write_cross_org_data",
+    "cross_org_issue_text",
     "write_org_summary",
     "write_discussion",
     "WriteResult",
@@ -93,6 +101,7 @@ __all__ = [  # noqa: RUF022
     "ADOPTION_PEOPLE",
     "ADOPTION_TEAMS",
     "ADOPTION_REPORT",
+    "CROSS_ORG_DATA",
     "SUMMARY_DIRNAME",
     "PREVIEW",
     "PREVIEW_DASHBOARD",

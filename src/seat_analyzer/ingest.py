@@ -400,7 +400,7 @@ def map_columns(
     return out, warnings
 
 
-def month_of_file(path: Path) -> str | None:
+def month_of_file(path: Path | str) -> str | None:
     period = file_period(path)
     return period.month if period else None
 
@@ -1057,6 +1057,11 @@ def is_near_month_end(source: Path | str, month: str) -> bool:
     if period is None:
         return False
     return 0 < (period.interval()[1] - _month_end(month)).days <= _MONTH_END_NEAR_DAYS
+
+
+def members_match_month(source: Path | str, month: str) -> bool:
+    """対象月の一覧か、通常の取得範囲である末日の後7日以内の一覧か。"""
+    return month_of_file(source) == month or is_near_month_end(source, month)
 
 
 def _nearest_to_month_end(

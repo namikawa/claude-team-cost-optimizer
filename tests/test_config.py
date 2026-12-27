@@ -1082,6 +1082,9 @@ UNSET_OTEL = {
     "organization_ids": [],
 }
 
+# cross_org を書かなかった組織の区画（指定なしを表す雛形の既定）
+UNSET_CROSS_ORG = {"early": [], "rollout": ""}
+
 
 def test_organizations_accepts_names_that_are_not_in_the_default(tmp_path):
     """organizations の直下だけは利用者が決めるキー（組織名）を書ける。"""
@@ -1101,6 +1104,7 @@ def test_organizations_accepts_names_that_are_not_in_the_default(tmp_path):
             "secondary_breakeven_usd": None,
             "claude_export": UNSET_CLAUDE_EXPORT,
             "otel": UNSET_OTEL,
+            "cross_org": UNSET_CROSS_ORG,
         },
         "another-example": {
             "github_org": "Another-Example-1",
@@ -1108,6 +1112,7 @@ def test_organizations_accepts_names_that_are_not_in_the_default(tmp_path):
             "secondary_breakeven_usd": None,
             "claude_export": UNSET_CLAUDE_EXPORT,
             "otel": UNSET_OTEL,
+            "cross_org": UNSET_CROSS_ORG,
         },
     }
 
@@ -2107,3 +2112,70 @@ def test_otel_wrong_types_never_raise_typeerror(tmp_path, entry):
     """周辺の型の誤りも traceback にせず既存の設定エラーにそろえる。"""
     with pytest.raises(ValueError):
         _otel_config(tmp_path, entry)
+
+
+def test_cross_org_config_accepts_months_and_keeps_omitted_defaults(tmp_path):
+    """指定した組織の期間を読み、他の組織は指定なしのままにする。"""
+    path = _override(tmp_path, (
+        "organizations:\n"
+        "  org-a:\n"
+        "    cross_org:\n"
+        '      early: ["2025-11", "2026-01"]\n'
+        '      rollout: "2025-05"\n'
+        "  org-b:\n"
+        "    github_org: example\n"
+        "  org-c:\n"
+        "    cross_org:\n"
+        "      early: []\n"
+        '      rollout: ""\n'
+    ))
+    organizations = load_config(path)["organizations"]
+    assert organizations["org-a"]["cross_org"] == {
+        "early": ["2025-11", "2026-01"], "rollout": "2025-05",
+    }
+    assert organizations["org-b"]["cross_org"] == UNSET_CROSS_ORG
+    assert organizations["org-c"]["cross_org"] == UNSET_CROSS_ORG
+    assert "cross_org" not in load_config(path)
+
+
+@pytest.mark.parametrize(("line", "key", "message"), [
+    ('early: ["2025-01"]', "early", "初月と末月"),
+    ('early: ["2025-01", "2025-02", "2025-03"]', "early", "初月と末月"),
+    ('early: [202501, "2025-02"]', "early", "文字列"),
+    ('early: [2025-01-01, "2025-02"]', "early", "文字列"),
+    ('early: ["2025-01", "2025-13"]', "early", "YYYY-MM"),
+    ('early: ["2025-1", "2025-02"]', "early", "YYYY-MM"),
+    ('early: ["202501", "2025-02"]', "early", "YYYY-MM"),
+    ('early: ["2025-02", "2025-01"]', "early", "2か月以上"),
+    ('early: ["2025-01", "2025-01"]', "early", "2か月以上"),
+    ("early: {}", "early", "リスト"),
+    ("rollout: 2025-05-01", "rollout", "文字列"),
+    ("rollout: false", "rollout", "文字列"),
+    ("rollout: 0", "rollout", "文字列"),
+    ('rollout: "2025-13"', "rollout", "YYYY-MM"),
+    ('rollout: "2025-1"', "rollout", "YYYY-MM"),
+    ('rollout: "202501"', "rollout", "YYYY-MM"),
+    ("rollout: []", "rollout", "値で指定"),
+    ("rollout: null", "rollout", "値が空"),
+    ("erly: []", "erly", "綴り"),
+])
+def test_cross_org_config_rejects_bad_types_months_and_keys(tmp_path, line, key, message):
+    """設定の誤りは項目名と直し方の分かる ValueError で報告する。"""
+    path = _override(tmp_path, f"organizations:\n  org-a:\n    cross_org:\n      {line}\n")
+    with pytest.raises(ValueError, match=rf"organizations\.org-a\.cross_org\.{key}.*{message}"):
+        load_config(path)
+
+
+def test_cross_org_config_cli_reports_invalid_settings(tmp_path, capsys):
+    """設定検査の型と形式の誤りをまとめて表示し、終了コード1を返す。"""
+    path = _override(tmp_path, (
+        "organizations:\n"
+        "  org-a:\n"
+        "    cross_org:\n"
+        '      early: ["2025-01", "2025-13"]\n'
+        "      rollout: false\n"
+    ))
+    assert main(["cross-org", "--month", MONTH, "--config", str(path)]) == 1
+    err = capsys.readouterr().err
+    assert "organizations.org-a.cross_org.early" in err
+    assert "organizations.org-a.cross_org.rollout" in err

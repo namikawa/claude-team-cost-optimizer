@@ -1,8 +1,10 @@
-"""生成物のファイル名（`{種別}-{YYYYMM}-{組織名}.{拡張子}`）と旧名の解決。
+"""生成物のファイル名と旧名の解決。
 
 成果物は共有のためにフォルダの外へ出る。種別だけの名前（report.md 等）では、
-どの組織のいつの分析かがファイル名から分からなくなるので、月と組織名を名前に含める。
-月の部分はハイフン無しの YYYYMM で、ディレクトリ名（`<組織>/YYYY-MM/`）は変えない。
+どの組織のいつの分析かがファイル名から分からなくなるので、組織別の成果物は
+`{種別}-{YYYYMM}-{組織名}.{拡張子}` とする。全組織で月に1つの成果物は
+`{種別}-{YYYYMM}.{拡張子}`。月の部分はハイフン無しの YYYYMM で、組織別の
+ディレクトリ名（`<組織>/YYYY-MM/`）は変えない。
 
 名前を組み立てる場所はここ1箇所にして、レポートの生成（`report/`）と考察の執筆
 （`discussion`）が同じ規則を使う。
@@ -19,7 +21,7 @@ from pathlib import Path
 
 # 組織横断の資料を置くディレクトリ（出力ディレクトリ直下）。組織の担当者へ共有する
 # `<組織>/` の外に置き、横断サマリ（`<月>.md`）と人 × 月・チーム × 月の表とレポートが
-# ここへ出る
+# ここへ出る。全組織で月に1つの成果物も同じディレクトリに置く
 SUMMARY_DIRNAME = "summary"
 
 
@@ -75,6 +77,22 @@ class Artifact:
         return path.parent / self.legacy_name if path.name == self.name(month, org) else None
 
 
+@dataclass(frozen=True)
+class MonthArtifact:
+    """全組織で月に1つ作り、summary/ に置く成果物。"""
+
+    stem: str  # 種別（ハイフンを含んでよい）
+    suffix: str  # 拡張子（先頭のドットを含む）
+
+    def name(self, month: str) -> str:
+        """組織名を付けずに `{種別}-{YYYYMM}.{拡張子}` を返す。"""
+        return f"{self.stem}-{month.replace('-', '')}{self.suffix}"
+
+    def path(self, output_dir: Path | str, month: str) -> Path:
+        """出力ディレクトリの summary/ 直下の書き込み先を返す。"""
+        return Path(output_dir) / SUMMARY_DIRNAME / self.name(month)
+
+
 # 正式分析の成果物
 REPORT = Artifact("report", ".md")
 DETAILS = Artifact("details", ".md")
@@ -93,3 +111,5 @@ ADOPTION_REPORT = Artifact("adoption-report", ".html")
 # 速報モードの成果物
 PREVIEW = Artifact("preview", ".md")
 PREVIEW_DASHBOARD = Artifact("preview-dashboard", ".html")
+# 組織をまたいだ分析の数値
+CROSS_ORG_DATA = MonthArtifact("cross-org-data", ".json")

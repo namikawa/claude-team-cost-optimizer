@@ -15,7 +15,7 @@ from pathlib import Path, PurePath
 
 import yaml
 
-from . import claude_export, otel_collect
+from . import calendar_months, claude_export, otel_collect
 from .admin_inputs import ORGANIZATION_OPTIONAL_COLUMNS, USERS_OPTIONAL_COLUMNS
 from .github_collect import is_github_org_name
 from .ingest import (
@@ -294,6 +294,7 @@ _ORGANIZATION_ENTRY = {
         "bigquery": {"project": "", "dataset": "", "logs_table": ""},
         "organization_ids": [],
     },
+    "cross_org": {"early": [], "rollout": ""},
 }
 
 # organizations.<組織名>.workspaces.<workspace名> に書けるキーと、未指定を表す既定値。
@@ -625,6 +626,35 @@ def _validate_otel(cfg: dict, errors: list[str]) -> None:
         if not otel_collect.organization_ids(entry):
             errors.append(f"{where} の絞り込みに使う組織 UUID がありません。"
                           "organization_ids または claude_export.org_id を設定してください")
+
+
+def _validate_cross_org(cfg: dict, errors: list[str]) -> None:
+    """組織ごとの比較期間と本格導入月を検査する。"""
+    organizations = cfg["organizations"]
+    if not isinstance(organizations, dict):
+        return
+    for name, entry in organizations.items():
+        if not isinstance(entry, dict):
+            continue
+        section = entry.get("cross_org", {})
+        where = f"organizations.{name}.cross_org"
+        if not isinstance(section, dict):
+            errors.append(f"{where} は辞書が必要です")
+            continue
+        early = section.get("early", [])
+        if not isinstance(early, list) or (early and len(early) != 2):
+            errors.append(f"{where}.early は初月と末月のリスト（指定しない場合は空）が必要です")
+        elif any(not isinstance(month, str) for month in early):
+            errors.append(f"{where}.early の各月は引用符で囲んだ文字列で指定してください")
+        elif any(not calendar_months.is_month(month) for month in early):
+            errors.append(f"{where}.early の各月は YYYY-MM 形式で指定してください")
+        elif early and early[0] >= early[1]:
+            errors.append(f"{where}.early は初月より後の月を末月に指定してください（2か月以上）")
+        rollout = section.get("rollout", "")
+        if not isinstance(rollout, str):
+            errors.append(f"{where}.rollout は引用符で囲んだ文字列で指定してください")
+        elif rollout and not calendar_months.is_month(rollout):
+            errors.append(f"{where}.rollout は YYYY-MM 形式で指定してください")
 
 
 def _validate_claude_export(cfg: dict, errors: list[str]) -> None:
@@ -1123,6 +1153,7 @@ def _validate(cfg: dict) -> None:
     _validate_adoption(cfg, errors)
     _validate_claude_export(cfg, errors)
     _validate_otel(cfg, errors)
+    _validate_cross_org(cfg, errors)
     _validate_cost_basis(cfg, errors)
     _validate_product_policy(cfg, errors)
     _validate_discussion(cfg, errors)

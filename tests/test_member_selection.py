@@ -240,3 +240,17 @@ def test_spend_snapshot_selection_unchanged_with_next_month_files(cfg, tmp_path)
             SPEND_HEADER + "\n" + spend_row("a@x.jp", 1.0) + "\n", encoding="utf-8")
     result = ingest.load_spend(input_dir, "2026-07", cfg)
     assert result.source.name == "spend-report-2026-07-01-to-2026-07-31.csv"
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("members_2026-06-15.csv", True),
+    ("members_2026-06-30.csv", True),
+    ("members_2026-07-07.csv", True),
+    ("members_2026-07-08.csv", False),
+    ("members_2026-05.csv", False),
+    ("members_2026-07.csv", False),
+    ("members_latest.csv", False),
+])
+def test_members_match_month(name, expected):
+    """同月と月末の後7日以内だけを注意なしで使える一覧とする。"""
+    assert ingest.members_match_month(Path(name), "2026-06") is expected

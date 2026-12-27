@@ -225,12 +225,12 @@ def _sample(emails: Iterable[str]) -> list[str]:
     return sorted(emails)[:_MAX_LISTED]
 
 
-class _MonthCoverage(enum.Enum):
+class MonthCoverage(enum.Enum):
     """ファイル名の期間から見た spend の月の状態。
 
     FULL は暦上の全月、PARTIAL は暦の日数に満たない部分月、UNCONFIRMED は
     単日の日付の命名で期間を確認できない月。`_partial_month_issues` の部分月の
-    警告と `inspect_otel` の網羅率の検査で同じ判定を使う。
+    警告、`inspect_otel` の網羅率の検査、横断分析で同じ判定を使う。
     """
 
     FULL = enum.auto()
@@ -238,13 +238,13 @@ class _MonthCoverage(enum.Enum):
     UNCONFIRMED = enum.auto()
 
 
-def _month_coverage(period: ingest.FilePeriod, month: str) -> _MonthCoverage:
+def month_coverage(period: ingest.FilePeriod, month: str) -> MonthCoverage:
     """ファイル名が示す期間で、暦上の全月と確かめられるかを返す。"""
     if period.kind == "date":
-        return _MonthCoverage.UNCONFIRMED
+        return MonthCoverage.UNCONFIRMED
     if period.days is None or period.days >= _days_in_month(month):
-        return _MonthCoverage.FULL
-    return _MonthCoverage.PARTIAL
+        return MonthCoverage.FULL
+    return MonthCoverage.PARTIAL
 
 
 def _partial_month_issues(
@@ -280,11 +280,11 @@ def _partial_month_issues(
                 org, m,
             ))
             continue
-        coverage = _month_coverage(period, m)
-        if coverage is _MonthCoverage.FULL:
+        coverage = month_coverage(period, m)
+        if coverage is MonthCoverage.FULL:
             continue
         days_in_month = _days_in_month(m)
-        if coverage is _MonthCoverage.UNCONFIRMED:
+        if coverage is MonthCoverage.UNCONFIRMED:
             issues.append(_issue(
                 Severity.WARNING, IssueCode.PARTIAL_MONTH,
                 f"{m} のスペンドはファイル名が単日日付（{period.start:%m-%d}）のため、"
@@ -812,9 +812,7 @@ def _input_issues(
             # 対象月末の直後のファイルは通常の運用経路（月末までのデータを翌月の最初の
             # 営業日に取得する）なので警告しない。ここで鳴ると毎月必ず出て、本当の異常が
             # 埋もれる。過去月・末日から離れた未来月は当時の構成と違いうるので従来どおり
-            if used_month != month and not ingest.is_near_month_end(
-                members_result.source, month
-            ):
+            if not ingest.members_match_month(members_result.source, month):
                 issues.append(_issue(
                     Severity.WARNING, IssueCode.MISSING_MEMBERS,
                     # 対象月のファイルが在っても末日から遠ければ別の月を採るため、
@@ -1320,7 +1318,7 @@ def otel_month_check(
             period = ingest.file_period(result.source)
         except (OSError, ValueError):
             return OtelMonthCheck(False, None, None, None)
-        if period is None or _month_coverage(period, month) is not _MonthCoverage.FULL:
+        if period is None or month_coverage(period, month) is not MonthCoverage.FULL:
             return OtelMonthCheck(False, None, None, None)
         spends.append(result.df)
     if not spends:

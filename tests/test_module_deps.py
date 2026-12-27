@@ -30,6 +30,7 @@ PACKAGE_DIR = REPO_ROOT / "src" / PACKAGE
 #   20 設定と分析・検査のエンジン
 #   25 判定の結線（分析の材料と判定エンジンを突き合わせ、出力用の行を作る）
 #   27 月ごとの材料集め（各月の分析と保存済みのキャッシュから、出力の側が使う材料を作る）
+#   28 組織をまたいだ集計
 #   30 出力の組み立て（レポート生成・公開テキストの検査）
 #   40 考察の生成（レポートを読み書きする）
 #   50 CLI
@@ -57,6 +58,7 @@ LAYERS = {
     "adoption": 25,
     "decision_evidence": 25,
     "month_materials": 27,
+    "cross_org": 28,
     "report": 30,
     "public_text": 30,
     "discussion": 40,

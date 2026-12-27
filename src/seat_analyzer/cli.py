@@ -1,4 +1,7 @@
-"""CLI エントリポイント: seat-analyzer {analyze,collect,discuss,check-text,doctor,init,init-org}"""
+"""CLI エントリポイント。
+
+seat-analyzer {analyze,cross-org,collect,discuss,check-text,doctor,init,init-org}
+"""
 
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ from . import (
     analyze,
     claude_export,
     claude_receipts,
+    cross_org,
     data_quality,
     decision_evidence,
     discussion,
@@ -192,6 +196,12 @@ def main(argv: list[str] | None = None) -> int:
         help="--with-discussion で前月の考察も資料に渡す（discuss と同じ。既定では渡さない）",
     )
     p.set_defaults(func=_run_analyze)
+
+    pcross = sub.add_parser("cross-org", help="組織をまたいだ分析の数値ファイルを生成")
+    pcross.add_argument("--month", required=True, help="対象月 (YYYY-MM)")
+    pcross.add_argument("--config", default=None, help=_CONFIG_HELP)
+    _add_dir_options(pcross)
+    pcross.set_defaults(func=_run_cross_org)
 
     pdis = sub.add_parser(
         "discuss", help="生成済みレポートの「## 考察」をヘッドレス Claude CLI に執筆させる")
@@ -1094,6 +1104,39 @@ def _run_analyze(args: argparse.Namespace) -> int:
             allow=tuple(args.allow_term or ()),
             include_previous=args.with_previous_discussion,
         )
+    return 0
+
+
+def _run_cross_org(args: argparse.Namespace) -> int:
+    """全組織の集計を終えてから数値ファイルを書き、集計に伴う注意を表示する。"""
+    cfg = load_config(args.config)
+    input_dir = _resolve_dir(args.input_dir, cfg, "input")
+    output_dir = _resolve_dir(args.output_dir, cfg, "output")
+    targets = _resolve_targets(input_dir, output_dir, None)
+    # 直下と子の両方に spend/ がある配置は、どの組織の分析も始める前に止める
+    _nested_orgs(targets)
+    month = _validate_month(args.month)
+    built = cross_org.build(((name, source) for name, source, _ in targets), month, cfg)
+
+    data = built.data
+    print(f"=== 組織をまたいだ分析 {month} ===")
+    if data.organizations:
+        names = "・".join(org.name for org in data.organizations)
+        print(f"対象: {len(data.organizations)} 組織（{names}）")
+    if data.issues:
+        failures = {(item.organization, item.month): item.message for item in built.failures}
+        print("\n--- 注意 ---")
+        for issue in data.issues:
+            line = report.cross_org_issue_text(issue)
+            if issue.reason is cross_org.Reason.ANALYSIS_FAILED:
+                line += f"（{failures[issue.organization, issue.month]}）"
+            print(f"  ! {line}")
+    if not data.organizations:
+        raise ValueError(f"{month} の支出レポートが1か月分そろった組織がありません")
+
+    path = report.CROSS_ORG_DATA.path(output_dir, month)
+    report.write_cross_org_data(data, path)
+    print(f"\n--- 出力 ---\n  数値: {path}")
     return 0
 
 

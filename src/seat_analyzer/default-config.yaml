@@ -81,7 +81,7 @@ decision_v2:
 # 組織ごとの設定。キーは入力ディレクトリ直下の組織名で、organizations の直下と
 # workspaces の直下だけは既定に無いキー（利用者が決める名前）を書ける。その中身は
 # 従来どおり厳格で、書けるのは github_org / workspaces / secondary_breakeven_usd /
-# claude_export / otel の5つ。
+# claude_export / otel / cross_org の6つ。
 #
 # github_org は GitHub 分析を有効にする組織だけに書く（組織ごとの opt-in）。値はその組織の
 # GitHub Organization 名で、入力ディレクトリの組織名とは一致しない前提の対応表として書く。
@@ -153,6 +153,15 @@ decision_v2:
 #           dataset: claude_code_otel
 #           logs_table: logs
 #         organization_ids: [00000000-0000-4000-8000-000000000001]
+# cross_org の値を使うのは cross-org コマンドだけ（書き方の誤りは、どのコマンドでも設定の
+# 読み込みで止まる）。
+#   early    早い時期の初月と末月（YYYY-MM、連続する2か月以上）。省略または空なら比較しない
+#   rollout  本格導入の月（YYYY-MM）。省略または空なら記録の初月を使う量の起点にする
+#   organizations:
+#     org-a:
+#       cross_org:
+#         early: ["2025-01", "2025-03"]
+#         rollout: "2025-05"
 organizations: {}
 
 # OpenTelemetry の月ごとの取得（collect --source otel）と検査（doctor）。設定した組織のみ。
