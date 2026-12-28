@@ -629,7 +629,32 @@ def _validate_otel(cfg: dict, errors: list[str]) -> None:
 
 
 def _validate_cross_org(cfg: dict, errors: list[str]) -> None:
-    """組織ごとの比較期間と本格導入月を検査する。"""
+    """共通の比較条件と、組織ごとの比較期間と本格導入月を検査する。"""
+    common = cfg["cross_org"]
+    if isinstance(common, dict):
+        roles = common.get("roles")
+        if not isinstance(roles, list) or not roles or not all(map(_is_text, roles)):
+            errors.append("cross_org.roles は空でない文字列を1つ以上持つリストが必要です")
+        elif len({role.strip() for role in roles}) != len(roles):
+            errors.append("cross_org.roles は前後の空白を除いた職種名が重複しないようにしてください")
+        for key, minimum in (("min_people", 3), ("min_early_prs", 1), ("min_pr_change", 1)):
+            value = common.get(key)
+            if not _is_integer(value) or value < minimum:
+                errors.append(f"cross_org.{key} は {minimum} 以上の整数が必要です")
+        rate = common.get("change_rate")
+        valid_rate = _is_finite(rate) and rate > 0
+        if not valid_rate:
+            errors.append("cross_org.change_rate は 0 より大きい有限な数値が必要です")
+        checks = common.get("check_rates")
+        if not isinstance(checks, list) or len(checks) != 2:
+            errors.append("cross_org.check_rates は2つの数値のリストが必要です")
+        elif any(not _is_finite(check) or check <= 0 for check in checks):
+            errors.append("cross_org.check_rates の各値は 0 より大きい有限な数値が必要です")
+        elif valid_rate and not checks[0] < rate < checks[1]:
+            errors.append("cross_org.check_rates は 1つ目 < change_rate < 2つ目 にしてください")
+    else:
+        errors.append("cross_org セクションが辞書ではありません")
+
     organizations = cfg["organizations"]
     if not isinstance(organizations, dict):
         return

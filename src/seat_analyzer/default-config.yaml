@@ -186,6 +186,16 @@ adoption:
   enabled: false
   outside_org_min_lines: 1000  # 管轄外の検知の Claude Code が加えた行の下限。1以上の整数
 
+# 組織をまたいだ分析の共通設定。組織ごとの比較期間は organizations.<組織名>.cross_org に指定する。
+# 詳細は docs/reference.md「cross-org-data（組織をまたいだ分析の数値）」参照。
+cross_org:
+  roles: ["エンジニア", "QA"]    # 比べる人の職種。前後の空白を除いて完全一致
+  min_people: 3                # 集まりの人数と、比較に必要な人数の下限
+  min_early_prs: 1              # 早い時期の最初の2か月に本人が作成しマージされた PR の件数の下限
+  change_rate: 0.20             # 増減の境目。早い時期の月平均に対する割合
+  check_rates: [0.10, 0.30]     # 判定の確かさを試す2つの割合。change_rate の上下を指定
+  min_pr_change: 1              # 増減の境目とする月あたりの PR 件数の差の下限
+
 # claude.ai からの CSV 取得（collect --source claude）。ブラウザは専用プロファイルの
 # Google Chrome で、既定は不活性（organizations.<組織名>.claude_export を書いた組織だけが
 # 対象）。パスの `~` はホームディレクトリに展開する。profiles_dir・staging_dir の相対パスの

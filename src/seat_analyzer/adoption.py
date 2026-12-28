@@ -645,7 +645,7 @@ def _member_key(email: str) -> str:
     return GithubMemberLink(email=email, github_login=None).email
 
 
-def _github_id(members: GithubMembers | None, email: str) -> GithubId | None:
+def github_id_state(members: GithubMembers | None, email: str) -> GithubId | None:
     """対応表でのその人の状態（GitHub 分析の無い組織は None）。"""
     if members is None:
         return None
@@ -736,7 +736,7 @@ def person_rows(
     spend_complete = _spend_complete(result)
     rows = []
     for email, seats in holders.items():
-        github_id = _github_id(github.members, email)
+        github_id = github_id_state(github.members, email)
         loc = _loc_sum(workspaces, email)
         github_values = _github_values(github, email, github_id)
         outside = months = None

@@ -2135,7 +2135,52 @@ def test_cross_org_config_accepts_months_and_keeps_omitted_defaults(tmp_path):
     }
     assert organizations["org-b"]["cross_org"] == UNSET_CROSS_ORG
     assert organizations["org-c"]["cross_org"] == UNSET_CROSS_ORG
-    assert "cross_org" not in load_config(path)
+    assert load_config(path)["cross_org"] == {
+        "roles": ["エンジニア", "QA"], "min_people": 3, "min_early_prs": 1,
+        "change_rate": 0.2, "check_rates": [0.1, 0.3], "min_pr_change": 1,
+    }
+
+
+def test_cross_org_common_config_replaces_lists(tmp_path):
+    """差分設定の職種と試す割合は、既定の一覧を丸ごと置き換える。"""
+    path = _override(tmp_path, "cross_org:\n  roles: [測定職]\n  check_rates: [0.05, 0.4]\n")
+    actual = load_config(path)["cross_org"]
+    assert actual["roles"] == ["測定職"]
+    assert actual["check_rates"] == [0.05, 0.4]
+    assert actual["change_rate"] == 0.2
+
+
+@pytest.mark.parametrize(("key", "value", "message"), [
+    ("roles", "[]", "空でない文字列"),
+    ("roles", '["  "]', "空でない文字列"),
+    ("roles", '["QA", " QA "]', "重複"),
+    ("roles", "[true]", "空でない文字列"),
+    ("min_people", "2", "3 以上の整数"),
+    ("min_people", "true", "3 以上の整数"),
+    ("min_people", "3.5", "3 以上の整数"),
+    ("min_early_prs", "0", "1 以上の整数"),
+    ("min_pr_change", "0", "1 以上の整数"),
+    ("min_pr_change", "true", "1 以上の整数"),
+    ("min_pr_change", "1.5", "1 以上の整数"),
+    ("change_rate", "0", "有限な数値"),
+    ("change_rate", "-0.2", "有限な数値"),
+    ("change_rate", ".inf", "有限な数値"),
+    ("change_rate", "true", "有限な数値"),
+    ("check_rates", "[0.1]", "2つの数値"),
+    ("check_rates", "[0.1, 0.3, 0.5]", "2つの数値"),
+    ("check_rates", "[0.3, 0.1]", "1つ目 < change_rate < 2つ目"),
+    ("check_rates", "[0.2, 0.3]", "1つ目 < change_rate < 2つ目"),
+    ("check_rates", "[0.1, 0.2]", "1つ目 < change_rate < 2つ目"),
+    ("check_rates", "[0.1, true]", "有限な数値"),
+    ("check_rates", "[0.1, .nan]", "有限な数値"),
+    ("check_rates", "[0, 0.3]", "有限な数値"),
+    ("change_rates", "[0.1, 0.3]", "綴り"),
+])
+def test_cross_org_common_config_rejects_invalid_settings(tmp_path, key, value, message):
+    """共通設定の項目名と、誤りを直すための条件を報告する。"""
+    path = _override(tmp_path, f"cross_org:\n  {key}: {value}\n")
+    with pytest.raises(ValueError, match=rf"cross_org\.{key}.*{message}"):
+        load_config(path)
 
 
 @pytest.mark.parametrize(("line", "key", "message"), [

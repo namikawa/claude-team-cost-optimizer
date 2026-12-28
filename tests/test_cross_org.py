@@ -7,10 +7,12 @@ from dataclasses import replace
 
 import pytest
 
-from seat_analyzer import analyze, cross_org, report
+from seat_analyzer import adoption, analyze, calendar_months, cross_org, report
 from seat_analyzer.cross_org import Issue, Material, OrganizationMonth, Period, Reason
 
 from .conftest import SPEND_HEADER, spend_row
+from .test_cli import GH_ORG
+from .test_cross_org_groups import write_members_info, write_month_prs
 
 _EMAIL = "reader@x.jp"
 _ALL = ("seats", "requests", "requests_per_seat")
@@ -434,6 +436,10 @@ def test_cross_org_json_bytes_and_data_id(make_input, cfg, tmp_path):
     first = write(input_dir, output)
     expected = {
         "month": month,
+        "rules": {
+            "roles": ["エンジニア", "QA"], "min_people": 3, "min_early_prs": 1,
+            "change_rate": 0.2, "check_rates": [0.1, 0.3], "min_pr_change": 1,
+        },
         "organizations": [{
             "ref": ["org-a"],
             "rollout": None,
@@ -450,6 +456,10 @@ def test_cross_org_json_bytes_and_data_id(make_input, cfg, tmp_path):
                 "month": month, "seats": 3, "requests": 10,
                 "requests_per_seat": 10 / 3, "reasons": {},
             }],
+        }],
+        "groups": [{
+            "ref": ["org-a", "organization", ""], "table": "other", "people": 3,
+            "compared": None, "reason": "github_not_configured", "missing": [], "prs": None,
         }],
         "issues": [{
             "month": month, "ref": ["org-a"], "workspace": None, "material": "members",
@@ -468,12 +478,20 @@ def test_cross_org_json_bytes_and_data_id(make_input, cfg, tmp_path):
     make_input({month: spend[month] * 2}, org="org-a")
     assert json.loads(write(input_dir, output))["data_id"] != expected["data_id"]
     make_input(spend, org="org-a")
+    original_organizations = cfg["organizations"]
     cfg["organizations"] = {"org-a": {"cross_org": {"early": ["2025-01", "2025-03"]}}}
     assert json.loads(write(input_dir, output))["data_id"] != expected["data_id"]
+    cfg["organizations"] = original_organizations
+    cfg["cross_org"]["min_pr_change"] = 5
+    with_new_rule = json.loads(write(input_dir, output))
+    assert with_new_rule["rules"]["min_pr_change"] == 5
+    assert with_new_rule["data_id"] != expected["data_id"]
+    assert with_new_rule["organizations"] == expected["organizations"]
+    assert with_new_rule["groups"] == expected["groups"]
 
 
 def test_cross_org_json_keeps_each_field_and_reason(tmp_path):
-    """導入月・起点・5つの期間・値の無い欄の理由・スペースの注意を、取り違えずに書く。"""
+    """比較条件、組織、集まり、PR の期間と月別値、増減と確かさ、注意を取り違えずに書く。"""
     periods = cross_org.Periods(
         early=Period(("2025-01", "2025-02")),
         first_use=Period(("2025-05", "2025-06", "2025-07")),
@@ -490,9 +508,37 @@ def test_cross_org_json_keeps_each_field_and_reason(tmp_path):
         ),
     )
     issue = Issue("2025-10", "org-a", "main", Material.SPEND, _ALL, Reason.PARTIAL_SPEND)
+    prs = cross_org.GroupPrs(
+        cross_org.PeriodValue(("2025-01", "2025-02"), 35, 2.5, 3.5),
+        cross_org.PeriodValue((), None, None, None, Reason.MISSING_MATERIAL),
+        cross_org.PeriodValue(("2025-10", "2025-11", "2025-12"), 57, 4.5, 3.8),
+        cross_org.Change(
+            3, 2, 1, (cross_org.Check.PERSON, cross_org.Check.MONTH),
+            ("2025-01", "2025-12"), (cross_org.Check.MONTH,),
+        ),
+        (
+            cross_org.MonthValue("2025-01", 17, 2.5),
+            cross_org.MonthValue("2025-08", None, None, Reason.NO_CACHE),
+            cross_org.MonthValue("2025-12", 23, 6),
+        ),
+    )
+    groups = (
+        cross_org.Group("org-a", adoption.GroupScope.TEAM, "Nebula-AI", 8, 6, None, (), prs),
+        cross_org.Group(
+            "org-b", adoption.GroupScope.DEPARTMENT, "架空推進3部", 4, None,
+            Reason.MISSING_MATERIAL, (cross_org.MissingMaterial("2025-11", Material.GITHUB),), None,
+        ),
+    )
+    rules = cross_org.Rules(("測定職", "QA"), 4, 2, 0.25, (0.15, 0.4), 5)
     path = tmp_path / "cross-org-data.json"
-    report.write_cross_org_data(cross_org.CrossOrgData("2025-12", (org,), (issue,)), path)
+    report.write_cross_org_data(
+        cross_org.CrossOrgData("2025-12", rules, (org,), groups, (issue,)), path,
+    )
     written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["rules"] == {
+        "roles": ["測定職", "QA"], "min_people": 4, "min_early_prs": 2,
+        "change_rate": 0.25, "check_rates": [0.15, 0.4], "min_pr_change": 5,
+    }
     assert written["organizations"] == [{
         "ref": ["org-a"],
         "rollout": "2025-04",
@@ -518,6 +564,50 @@ def test_cross_org_json_keeps_each_field_and_reason(tmp_path):
         "month": "2025-10", "ref": ["org-a"], "workspace": "main", "material": "spend",
         "affects": list(_ALL), "reason": "partial_spend", "source_date": None,
     }]
+    assert written["groups"] == [
+        {
+            "ref": ["org-a", "team", "Nebula-AI"], "table": "main", "people": 8,
+            "compared": 6, "reason": None, "missing": [],
+            "prs": {
+                "periods": {
+                    "early": {
+                        "months": ["2025-01", "2025-02"], "total": 35, "median": 2.5,
+                        "mean": 3.5, "reason": None,
+                    },
+                    "previous": {
+                        "months": [], "total": None, "median": None, "mean": None,
+                        "reason": "missing_material",
+                    },
+                    "recent": {
+                        "months": ["2025-10", "2025-11", "2025-12"], "total": 57, "median": 4.5,
+                        "mean": 3.8, "reason": None,
+                    },
+                },
+                "change": {
+                    "judgment": "mixed", "increased": 3, "small": 2, "decreased": 1,
+                    "certain": False, "changed_by": ["person", "month"],
+                    "changed_months": ["2025-01", "2025-12"], "untestable": ["month"],
+                },
+                "months": [
+                    {"month": "2025-01", "total": 17, "median": 2.5, "reason": None},
+                    {"month": "2025-08", "total": None, "median": None, "reason": "no_cache"},
+                    {"month": "2025-12", "total": 23, "median": 6, "reason": None},
+                ],
+            },
+        },
+        {
+            "ref": ["org-b", "department", "架空推進3部"], "table": "other", "people": 4,
+            "compared": None, "reason": "missing_material",
+            "missing": [{"month": "2025-11", "material": "github"}], "prs": None,
+        },
+    ]
+    content_id = written.pop("data_id")
+    changed_group = replace(groups[0], people=9)
+    changed = cross_org.CrossOrgData(
+        "2025-12", rules, (org,), (changed_group, groups[1]), (issue,),
+    )
+    report.write_cross_org_data(changed, path)
+    assert json.loads(path.read_text(encoding="utf-8"))["data_id"] != content_id
 
 
 @pytest.mark.parametrize("requests", [float("nan"), float("inf"), float("-inf")])
@@ -545,25 +635,47 @@ def test_cross_org_json_excludes_private_details(make_input, cfg, monkeypatch, t
         {m: [spend_row(_EMAIL, 1.0)] for m in ("2025-08", month)},
         [_EMAIL + ",Premium"], "2025-07", org="org-a",
     )
+    people = tuple((f"synthetic-{i}@x.jp", f"fictional-login-{i}") for i in range(1, 4))
+    recent = ("2025-07", "2025-08", month)
+    make_input(
+        {current: [spend_row(email, 1.0) for email, _ in people] for current in recent},
+        [f"{email},Standard" for email, _ in people], month, org="org-b",
+    )
+    make_input({}, [f"{email},Standard" for email, _ in people], "2025-07", org="org-b")
+    make_input({}, [f"{email},Standard" for email, _ in people], "2025-08", org="org-b")
+    early = ("2025-01", "2025-02")
+    cfg["organizations"]["org-b"] = {"github_org": GH_ORG, "cross_org": {"early": list(early)}}
+    write_members_info(
+        input_dir, "org-b", [(email, "", "Nebula-AI", "QA", login) for email, login in people],
+    )
+    with_prs = dict.fromkeys((login for _, login in people), 3)
+    for current in calendar_months.month_range(early[0], month):
+        counts = with_prs if current in (*early, month) else {}
+        write_month_prs(input_dir, current, counts, org="org-b")
     original = analyze.analyze_org
     problem = "合成の詳細エラー"
 
     def analyze_except_august(source, month, cfg, org):
-        if month == "2025-08":
+        if org == "org-a" and month == "2025-08":
             raise ValueError(f"{problem} {input_dir} {_EMAIL}")
         return original(source, month, cfg, org)
 
     monkeypatch.setattr(analyze, "analyze_org", analyze_except_august)
-    result = _org(cfg, input_dir, month)
+    result = cross_org.build([(name, input_dir / name) for name in ("org-a", "org-b")], month, cfg)
     assert result.failures[0].message == f"{problem} {input_dir} {_EMAIL}"
     assert [issue.reason for issue in result.data.issues] == [
         Reason.ANALYSIS_FAILED, Reason.DISTANT_MEMBERS,
     ]
+    group, = result.data.groups
+    assert group.table == "main"
+    assert group.compared >= 3 and group.prs.recent.total > 0
     path = tmp_path / "cross-org-data.json"
     report.write_cross_org_data(result.data, path)
     content = path.read_text(encoding="utf-8")
-    assert all(value not in content for value in (_EMAIL, _EMAIL.split("@")[0],
-                                                  str(input_dir), problem))
+    private_people = tuple(value for email, login in people for value in (email, login))
+    assert all(value not in content for value in (
+        _EMAIL, _EMAIL.split("@")[0], str(input_dir), problem, *private_people, "repo-a", GH_ORG,
+    ))
 
 
 @pytest.mark.parametrize(("reason", "message"), [
@@ -589,13 +701,39 @@ def test_issue_text_for_excluded_organization(reason, message):
     (Reason.UNKNOWN_REQUESTS, Material.SPEND, " は回数の決まらない人がいるため、この月の利用の値を空欄にしました"),
     (Reason.DISTANT_MEMBERS, Material.MEMBERS,
      " の席は 2025-08 のメンバー一覧で数えました（月末から離れているため、当時の席と違うことがあります）"),
+    (Reason.NO_CACHE, Material.GITHUB, " の GitHub のキャッシュが無いため、"),
+    (Reason.NO_REPOSITORY_LIST, Material.GITHUB,
+     " の GitHub のキャッシュに repository の一覧が無いため、"),
+    (Reason.INCOMPLETE_CACHE, Material.GITHUB, " の GitHub の収集が完了していないため、"),
+    (Reason.LATER_MEMBERS_INFO, Material.MEMBERS_INFO,
+     (" の所属・職種・GitHub ID は 2025-10-01 の members-info の記入を使いました"
+      "（対象月の末日より後のため、当時と違うことがあります）")),
 ])
 def test_issue_text_for_month(reason, material, detail):
     """各注意の文と、スペースがあるときの表示を確かめる。"""
-    source_date = "2025-08" if reason is Reason.DISTANT_MEMBERS else None
-    affects = _ALL[1:] if reason is Reason.UNKNOWN_REQUESTS else _ALL
+    source_date = {
+        Reason.DISTANT_MEMBERS: "2025-08", Reason.LATER_MEMBERS_INFO: "2025-10-01",
+    }.get(reason)
+    affects = {
+        Reason.UNKNOWN_REQUESTS: _ALL[1:], Reason.LATER_MEMBERS_INFO: ("groups",),
+    }.get(reason, ("prs",) if material is Material.GITHUB else _ALL)
     issue = Issue("2025-09", "org-a", None, material, affects, reason, source_date)
-    assert report.cross_org_issue_text(issue) == f"org-a: 2025-09{detail}"
+    expected = detail
+    if material is Material.GITHUB:
+        expected += "この月の PR の値を空欄にしました"
+        assert report.cross_org_issue_text(replace(issue, affects=("compared", "prs"))) == (
+            f"org-a: 2025-09{detail}チームの PR の増減を比べられません"
+        )
+    elif reason in (Reason.NO_SPEND, Reason.PARTIAL_SPEND, Reason.UNCONFIRMED_SPEND,
+                    Reason.ANALYSIS_FAILED):
+        compared = detail.replace(
+            "この月の席と利用の値を空欄にしました",
+            "この月の席と利用の値を空欄にし、チームの PR の増減も比べられません",
+        )
+        assert report.cross_org_issue_text(replace(issue, affects=(*_ALL, "compared", "prs"))) == (
+            f"org-a: 2025-09{compared}"
+        )
+    assert report.cross_org_issue_text(issue) == f"org-a: 2025-09{expected}"
     if reason is Reason.DISTANT_MEMBERS:
         assert report.cross_org_issue_text(replace(issue, workspace="main")) == (
             f"org-a（main）: 2025-09{detail}"
@@ -605,9 +743,11 @@ def test_issue_text_for_month(reason, material, detail):
 @pytest.mark.parametrize("reason", [
     Reason.EARLY_NOT_SET, Reason.NO_USAGE_START, Reason.BEFORE_USAGE_START,
     Reason.NOT_BEFORE_PREVIOUS, Reason.NO_SEATS,
+    Reason.GITHUB_NOT_CONFIGURED, Reason.NO_ROLE_OR_GITHUB_ID, Reason.EARLY_OVERLAPS_RECENT,
+    Reason.MISSING_MATERIAL, Reason.TOO_FEW_PEOPLE,
 ])
 def test_issue_text_rejects_reasons_that_are_not_issues(reason):
-    """期間や分母ゼロだけの理由は注意の文にしない。"""
+    """期間・分母ゼロ・集まりだけの理由は注意の文にしない。"""
     with pytest.raises(ValueError, match="注意に使う理由ではありません"):
         report.cross_org_issue_text(Issue("2025-09", "org-a", None, Material.SPEND, _ALL, reason))
 

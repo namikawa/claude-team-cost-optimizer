@@ -6,7 +6,16 @@ import hashlib
 import json
 from pathlib import Path
 
-from ..cross_org import CrossOrgData, Organization, OrganizationMonth, Period
+from ..cross_org import (
+    CrossOrgData,
+    Group,
+    GroupPrs,
+    Organization,
+    OrganizationMonth,
+    Period,
+    PeriodValue,
+    Rules,
+)
 from .document import _atomic_write
 
 
@@ -56,11 +65,76 @@ def _organization(org: Organization) -> dict:
     }
 
 
+def _rules(rules: Rules) -> dict:
+    return {
+        "roles": rules.roles,
+        "min_people": rules.min_people,
+        "min_early_prs": rules.min_early_prs,
+        "change_rate": _json_number(rules.change_rate),
+        "check_rates": [_json_number(rate) for rate in rules.check_rates],
+        "min_pr_change": rules.min_pr_change,
+    }
+
+
+def _period_value(period: PeriodValue) -> dict:
+    return {
+        "months": period.months,
+        "total": _json_number(period.total),
+        "median": _json_number(period.median),
+        "mean": _json_number(period.mean),
+        "reason": period.reason,
+    }
+
+
+def _prs(prs: GroupPrs) -> dict:
+    change = prs.change
+    return {
+        "periods": {
+            "early": _period_value(prs.early),
+            "previous": _period_value(prs.previous),
+            "recent": _period_value(prs.recent),
+        },
+        "change": {
+            "judgment": change.judgment,
+            "increased": change.increased,
+            "small": change.small,
+            "decreased": change.decreased,
+            "certain": change.certain,
+            "changed_by": change.changed_by,
+            "changed_months": change.changed_months,
+            "untestable": change.untestable,
+        },
+        "months": [
+            {
+                "month": month.month,
+                "total": _json_number(month.total),
+                "median": _json_number(month.median),
+                "reason": month.reason,
+            }
+            for month in prs.months
+        ],
+    }
+
+
+def _group(group: Group) -> dict:
+    return {
+        "ref": group.ref,
+        "table": group.table,
+        "people": group.people,
+        "compared": group.compared,
+        "reason": group.reason,
+        "missing": [{"month": item.month, "material": item.material} for item in group.missing],
+        "prs": _prs(group.prs) if group.prs is not None else None,
+    }
+
+
 def write_cross_org_data(data: CrossOrgData, path: Path) -> None:
     """集計全体の UTF-8 JSON を同じディレクトリの一時ファイル経由で置き換える。"""
     payload = {
         "month": data.month,
+        "rules": _rules(data.rules),
         "organizations": [_organization(org) for org in data.organizations],
+        "groups": [_group(group) for group in data.groups],
         "issues": [
             {
                 "month": issue.month,
