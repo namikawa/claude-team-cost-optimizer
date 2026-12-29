@@ -2138,7 +2138,36 @@ def test_cross_org_config_accepts_months_and_keeps_omitted_defaults(tmp_path):
     assert load_config(path)["cross_org"] == {
         "roles": ["エンジニア", "QA"], "min_people": 3, "min_early_prs": 1,
         "change_rate": 0.2, "check_rates": [0.1, 0.3], "min_pr_change": 1,
+        "min_line_change": 100, "quick_minutes": 10, "slow_min_prs": 30,
+        "slow_ratio": 2.0, "slow_without_one_ratio": 1.5,
     }
+
+
+@pytest.mark.parametrize(("key", "value", "message"), [
+    ("min_line_change", "0", "1 以上の整数"),
+    ("min_line_change", "true", "1 以上の整数"),
+    ("min_line_change", "1.5", "1 以上の整数"),
+    ("quick_minutes", "0", "1 以上の整数"),
+    ("slow_min_prs", "0", "1 以上の整数"),
+    ("slow_ratio", "1", "1 より大きい有限"),
+    ("slow_ratio", ".inf", "1 より大きい有限"),
+    ("slow_ratio", "true", "1 より大きい有限"),
+    ("slow_without_one_ratio", "1", "1 より大きい有限"),
+    ("slow_without_one_ratio", "2.5", "slow_ratio 以下"),
+])
+def test_cross_org_config_rejects_invalid_line_and_time_rules(tmp_path, key, value, message):
+    """行と時間の目安は下限・型・有限性と倍率どうしの大小を検査する。"""
+    path = _override(tmp_path, f"cross_org:\n  {key}: {value}\n")
+    with pytest.raises(ValueError, match=rf"cross_org\.{key}.*{message}") as error:
+        load_config(path)
+    assert ("slow_ratio 以下" in str(error.value)) == (message == "slow_ratio 以下")
+
+
+def test_cross_org_config_accepts_equal_slow_ratios(tmp_path):
+    """遅い側の倍率は1人を外す前と後で同じ値も指定できる。"""
+    path = _override(tmp_path, "cross_org:\n  slow_ratio: 2.5\n  slow_without_one_ratio: 2.5\n")
+    rules = load_config(path)["cross_org"]
+    assert rules["slow_ratio"] == rules["slow_without_one_ratio"] == 2.5
 
 
 def test_cross_org_common_config_replaces_lists(tmp_path):

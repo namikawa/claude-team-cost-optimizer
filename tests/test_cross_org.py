@@ -439,6 +439,9 @@ def test_cross_org_json_bytes_and_data_id(make_input, cfg, tmp_path):
         "rules": {
             "roles": ["エンジニア", "QA"], "min_people": 3, "min_early_prs": 1,
             "change_rate": 0.2, "check_rates": [0.1, 0.3], "min_pr_change": 1,
+            "min_line_change": 100, "quick_minutes": 10, "slow_min_prs": 30,
+            "slow_ratio": 2, "slow_without_one_ratio": 1.5,
+            "commit_lookback_months": 3, "large_commit_lines": 5000,
         },
         "organizations": [{
             "ref": ["org-a"],
@@ -460,11 +463,12 @@ def test_cross_org_json_bytes_and_data_id(make_input, cfg, tmp_path):
         "groups": [{
             "ref": ["org-a", "organization", ""], "table": "other", "people": 3,
             "compared": None, "reason": "github_not_configured", "missing": [], "prs": None,
+            "lines": None, "prs_and_lines_increased": None,
         }],
         "issues": [{
             "month": month, "ref": ["org-a"], "workspace": None, "material": "members",
             "affects": ["seats", "requests", "requests_per_seat"], "reason": "distant_members",
-            "source_date": "2025-08",
+            "source_date": "2025-08", "source_months": [],
         }],
     }
     canonical = json.dumps(expected, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -490,8 +494,21 @@ def test_cross_org_json_bytes_and_data_id(make_input, cfg, tmp_path):
     assert with_new_rule["groups"] == expected["groups"]
 
 
+def test_rules_use_configured_values(cfg):
+    """比較条件には、既定値ではなく設定した値が入る。"""
+    cfg["cross_org"].update({
+        "roles": ["測定職"], "min_people": 4, "min_early_prs": 2, "change_rate": 0.25,
+        "check_rates": [0.15, 0.4], "min_pr_change": 5, "min_line_change": 175,
+        "quick_minutes": 17, "slow_min_prs": 45, "slow_ratio": 2.75, "slow_without_one_ratio": 1.25,
+    })
+    cfg["github"].update({"commit_lookback_months": 6, "large_commit_lines": 4100})
+    assert cross_org.Rules.from_config(cfg) == cross_org.Rules(
+        ("測定職",), 4, 2, 0.25, (0.15, 0.4), 5, 175, 17, 45, 2.75, 1.25, 6, 4100,
+    )
+
+
 def test_cross_org_json_keeps_each_field_and_reason(tmp_path):
-    """比較条件、組織、集まり、PR の期間と月別値、増減と確かさ、注意を取り違えずに書く。"""
+    """組織・集まり・PR と行の期間と月別値・比較条件と注意を取り違えずに書く。"""
     periods = cross_org.Periods(
         early=Period(("2025-01", "2025-02")),
         first_use=Period(("2025-05", "2025-06", "2025-07")),
@@ -510,10 +527,10 @@ def test_cross_org_json_keeps_each_field_and_reason(tmp_path):
     issue = Issue("2025-10", "org-a", "main", Material.SPEND, _ALL, Reason.PARTIAL_SPEND)
     prs = cross_org.GroupPrs(
         cross_org.PeriodValue(("2025-01", "2025-02"), 35, 2.5, 3.5),
-        cross_org.PeriodValue((), None, None, None, Reason.MISSING_MATERIAL),
+        cross_org.PeriodValue(("2025-08", "2025-09"), 21, 1.5, 2.25),
         cross_org.PeriodValue(("2025-10", "2025-11", "2025-12"), 57, 4.5, 3.8),
         cross_org.Change(
-            3, 2, 1, (cross_org.Check.PERSON, cross_org.Check.MONTH),
+            6, 5, 3, (cross_org.Check.PERSON, cross_org.Check.MONTH),
             ("2025-01", "2025-12"), (cross_org.Check.MONTH,),
         ),
         (
@@ -521,23 +538,65 @@ def test_cross_org_json_keeps_each_field_and_reason(tmp_path):
             cross_org.MonthValue("2025-08", None, None, Reason.NO_CACHE),
             cross_org.MonthValue("2025-12", 23, 6),
         ),
+        cross_org.PrDetails(35, 3.25, 12, 5, 46.5, 31, 2.75),
+        cross_org.PrDetails(21, 4.25, 14, 7, 62.5, 17, 3.75),
+        cross_org.PrDetails(57, 6.25, 22, 11, 73.5, 43, 4.75),
+        cross_org.RepositoryGrowth(1.2, 0.35),
+        cross_org.SlowerTail(True),
     )
+    lines = cross_org.GroupLines(
+        cross_org.PeriodValue(("2025-02",), 1920, 258, 320),
+        cross_org.PeriodValue(("2025-09",), 2490, 381, 415),
+        cross_org.PeriodValue(("2025-10", "2025-11", "2025-12"), 8622, 482, 479),
+        cross_org.Change(8, 4, 2, (), (), (cross_org.Check.MONTH,)),
+        (
+            cross_org.MonthValue("2025-01", None, None, Reason.NO_PREVIOUS_MONTH),
+            cross_org.MonthValue("2025-02", 1920, 258),
+            cross_org.MonthValue("2025-12", 2668, 445.5),
+        ),
+    )
+    unavailable = cross_org.PeriodValue((), None, None, None, Reason.MISSING_MATERIAL)
     groups = (
-        cross_org.Group("org-a", adoption.GroupScope.TEAM, "Nebula-AI", 8, 6, None, (), prs),
+        cross_org.Group(
+            "org-a", adoption.GroupScope.TEAM, "Nebula-AI", 16, 14, None, (), prs, lines, 1,
+        ),
+        cross_org.Group(
+            "org-a", adoption.GroupScope.TEAM, "Comet", 15, 14, None, (),
+            replace(
+                prs, previous=unavailable,
+                previous_details=cross_org.PrDetails(
+                    None, None, None, None, None, None, None, Reason.MISSING_MATERIAL,
+                ),
+                repositories=cross_org.RepositoryGrowth(0.7, None, Reason.NOT_INCREASED),
+                slower=cross_org.SlowerTail(None, Reason.TOO_FEW_PRS),
+            ),
+            replace(lines, early=unavailable, change=None), None,
+        ),
         cross_org.Group(
             "org-b", adoption.GroupScope.DEPARTMENT, "架空推進3部", 4, None,
             Reason.MISSING_MATERIAL, (cross_org.MissingMaterial("2025-11", Material.GITHUB),), None,
+            None, None,
         ),
     )
-    rules = cross_org.Rules(("測定職", "QA"), 4, 2, 0.25, (0.15, 0.4), 5)
+    rules = cross_org.Rules(
+        ("測定職", "QA"), 4, 2, 0.25, (0.15, 0.4), 5, 175, 17, 45, 2.75, 1.25, 6, 4100,
+    )
+    github_issue = cross_org.Issue(
+        "2025-11", "org-a", None, Material.GITHUB, ("lines",), Reason.INCOMPLETE_LOOKBACK,
+        source_months=("2025-07", "2025-09"),
+    )
+    issues = (issue, github_issue)
     path = tmp_path / "cross-org-data.json"
     report.write_cross_org_data(
-        cross_org.CrossOrgData("2025-12", rules, (org,), groups, (issue,)), path,
+        cross_org.CrossOrgData("2025-12", rules, (org,), groups, issues), path,
     )
     written = json.loads(path.read_text(encoding="utf-8"))
     assert written["rules"] == {
         "roles": ["測定職", "QA"], "min_people": 4, "min_early_prs": 2,
         "change_rate": 0.25, "check_rates": [0.15, 0.4], "min_pr_change": 5,
+        "min_line_change": 175, "quick_minutes": 17, "slow_min_prs": 45,
+        "slow_ratio": 2.75, "slow_without_one_ratio": 1.25,
+        "commit_lookback_months": 6, "large_commit_lines": 4100,
     }
     assert written["organizations"] == [{
         "ref": ["org-a"],
@@ -560,31 +619,57 @@ def test_cross_org_json_keeps_each_field_and_reason(tmp_path):
              "reasons": {"requests_per_seat": "no_seats"}},
         ],
     }]
-    assert written["issues"] == [{
-        "month": "2025-10", "ref": ["org-a"], "workspace": "main", "material": "spend",
-        "affects": list(_ALL), "reason": "partial_spend", "source_date": None,
-    }]
-    assert written["groups"] == [
+    assert written["issues"] == [
         {
-            "ref": ["org-a", "team", "Nebula-AI"], "table": "main", "people": 8,
-            "compared": 6, "reason": None, "missing": [],
+            "month": "2025-10", "ref": ["org-a"], "workspace": "main", "material": "spend",
+            "affects": list(_ALL), "reason": "partial_spend", "source_date": None,
+            "source_months": [],
+        },
+        {
+            "month": "2025-11", "ref": ["org-a"], "workspace": None, "material": "github",
+            "affects": ["lines"], "reason": "incomplete_lookback", "source_date": None,
+            "source_months": ["2025-07", "2025-09"],
+        },
+    ]
+    assert written["groups"][::2] == [
+        {
+            "ref": ["org-a", "team", "Nebula-AI"], "table": "main", "people": 16,
+            "compared": 14, "reason": None, "missing": [],
             "prs": {
                 "periods": {
                     "early": {
                         "months": ["2025-01", "2025-02"], "total": 35, "median": 2.5,
                         "mean": 3.5, "reason": None,
+                        "details": {
+                            "hours_median": 3.25, "hours_p90": 12, "quick": 5, "quick_rate": 5 / 35,
+                            "additions_median": 46.5,
+                            "existing": {"count": 31, "hours_median": 2.75},
+                            "reason": None,
+                        },
                     },
                     "previous": {
-                        "months": [], "total": None, "median": None, "mean": None,
-                        "reason": "missing_material",
+                        "months": ["2025-08", "2025-09"], "total": 21, "median": 1.5,
+                        "mean": 2.25, "reason": None,
+                        "details": {
+                            "hours_median": 4.25, "hours_p90": 14, "quick": 7, "quick_rate": 7 / 21,
+                            "additions_median": 62.5,
+                            "existing": {"count": 17, "hours_median": 3.75},
+                            "reason": None,
+                        },
                     },
                     "recent": {
                         "months": ["2025-10", "2025-11", "2025-12"], "total": 57, "median": 4.5,
                         "mean": 3.8, "reason": None,
+                        "details": {
+                            "hours_median": 6.25, "hours_p90": 22,
+                            "quick": 11, "quick_rate": 11 / 57, "additions_median": 73.5,
+                            "existing": {"count": 43, "hours_median": 4.75},
+                            "reason": None,
+                        },
                     },
                 },
                 "change": {
-                    "judgment": "mixed", "increased": 3, "small": 2, "decreased": 1,
+                    "judgment": "mixed", "increased": 6, "small": 5, "decreased": 3,
                     "certain": False, "changed_by": ["person", "month"],
                     "changed_months": ["2025-01", "2025-12"], "untestable": ["month"],
                 },
@@ -593,18 +678,66 @@ def test_cross_org_json_keeps_each_field_and_reason(tmp_path):
                     {"month": "2025-08", "total": None, "median": None, "reason": "no_cache"},
                     {"month": "2025-12", "total": 23, "median": 6, "reason": None},
                 ],
+                "repositories": {"existing_growth": 1.2, "new_share": 0.35, "reason": None},
+                "slower": {"value": True, "reason": None},
             },
+            "lines": {
+                "periods": {
+                    "early": {
+                        "months": ["2025-02"], "total": 1920, "median": 258, "mean": 320,
+                        "reason": None,
+                    },
+                    "previous": {
+                        "months": ["2025-09"], "total": 2490, "median": 381, "mean": 415,
+                        "reason": None,
+                    },
+                    "recent": {
+                        "months": ["2025-10", "2025-11", "2025-12"], "total": 8622, "median": 482,
+                        "mean": 479, "reason": None,
+                    },
+                },
+                "change": {
+                    "judgment": "increased", "increased": 8, "small": 4, "decreased": 2,
+                    "certain": False, "changed_by": [], "changed_months": [],
+                    "untestable": ["month"],
+                },
+                "months": [
+                    {"month": "2025-01", "total": None, "median": None,
+                     "reason": "no_previous_month"},
+                    {"month": "2025-02", "total": 1920, "median": 258, "reason": None},
+                    {"month": "2025-12", "total": 2668, "median": 445.5, "reason": None},
+                ],
+            },
+            "prs_and_lines_increased": 1,
         },
         {
             "ref": ["org-b", "department", "架空推進3部"], "table": "other", "people": 4,
             "compared": None, "reason": "missing_material",
             "missing": [{"month": "2025-11", "material": "github"}], "prs": None,
+            "lines": None, "prs_and_lines_increased": None,
         },
     ]
+    partial = written["groups"][1]
+    assert partial["ref"] == ["org-a", "team", "Comet"]
+    empty = {"months": [], "total": None, "median": None, "mean": None,
+             "reason": "missing_material"}
+    assert partial["prs"]["periods"]["previous"] == {
+        **empty, "details": {
+            "hours_median": None, "hours_p90": None, "quick": None, "quick_rate": None,
+            "additions_median": None, "existing": {"count": None, "hours_median": None},
+            "reason": "missing_material",
+        },
+    }
+    assert partial["prs"]["repositories"] == {
+        "existing_growth": 0.7, "new_share": None, "reason": "not_increased",
+    }
+    assert partial["prs"]["slower"] == {"value": None, "reason": "too_few_prs"}
+    assert partial["lines"]["periods"]["early"] == empty
+    assert partial["lines"]["change"] is None and partial["prs_and_lines_increased"] is None
     content_id = written.pop("data_id")
-    changed_group = replace(groups[0], people=9)
+    changed_group = replace(groups[0], people=17)
     changed = cross_org.CrossOrgData(
-        "2025-12", rules, (org,), (changed_group, groups[1]), (issue,),
+        "2025-12", rules, (org,), (changed_group, *groups[1:]), issues,
     )
     report.write_cross_org_data(changed, path)
     assert json.loads(path.read_text(encoding="utf-8"))["data_id"] != content_id
@@ -649,7 +782,7 @@ def test_cross_org_json_excludes_private_details(make_input, cfg, monkeypatch, t
         input_dir, "org-b", [(email, "", "Nebula-AI", "QA", login) for email, login in people],
     )
     with_prs = dict.fromkeys((login for _, login in people), 3)
-    for current in calendar_months.month_range(early[0], month):
+    for current in calendar_months.month_range("2024-10", month):
         counts = with_prs if current in (*early, month) else {}
         write_month_prs(input_dir, current, counts, org="org-b")
     original = analyze.analyze_org
@@ -705,6 +838,17 @@ def test_issue_text_for_excluded_organization(reason, message):
     (Reason.NO_REPOSITORY_LIST, Material.GITHUB,
      " の GitHub のキャッシュに repository の一覧が無いため、"),
     (Reason.INCOMPLETE_CACHE, Material.GITHUB, " の GitHub の収集が完了していないため、"),
+    (Reason.NO_COMMITS, Material.GITHUB,
+     " の GitHub のキャッシュがコミットを持たないため、この月のマージした行の値を空欄にしました"),
+    (Reason.NO_PREVIOUS_MONTH, Material.GITHUB,
+     (" の直前の月の GitHub のキャッシュが無いかコミットを持たないため、"
+      "この月のマージした行の値を空欄にしました")),
+    (Reason.INCOMPLETE_LOOKBACK, Material.GITHUB,
+     (" のマージした行は、2025-07・2025-08 の GitHub のキャッシュがそろっていないため、"
+      "前の月までに数えた行との重複を除き切れていないことがあります")),
+    (Reason.TRUNCATED_COMMITS, Material.GITHUB,
+     ("2025-07・2025-08 のマージした行は、コミットが250件を超える PR があるため、"
+      "保存した250件までのコミットで数えました")),
     (Reason.LATER_MEMBERS_INFO, Material.MEMBERS_INFO,
      (" の所属・職種・GitHub ID は 2025-10-01 の members-info の記入を使いました"
       "（対象月の末日より後のため、当時と違うことがあります）")),
@@ -714,26 +858,32 @@ def test_issue_text_for_month(reason, material, detail):
     source_date = {
         Reason.DISTANT_MEMBERS: "2025-08", Reason.LATER_MEMBERS_INFO: "2025-10-01",
     }.get(reason)
+    source_months = (
+        ("2025-07", "2025-08")
+        if reason in (Reason.INCOMPLETE_LOOKBACK, Reason.TRUNCATED_COMMITS) else ()
+    )
     affects = {
         Reason.UNKNOWN_REQUESTS: _ALL[1:], Reason.LATER_MEMBERS_INFO: ("groups",),
-    }.get(reason, ("prs",) if material is Material.GITHUB else _ALL)
-    issue = Issue("2025-09", "org-a", None, material, affects, reason, source_date)
+        Reason.NO_COMMITS: ("lines",), Reason.NO_PREVIOUS_MONTH: ("lines",),
+        Reason.INCOMPLETE_LOOKBACK: ("lines",), Reason.TRUNCATED_COMMITS: ("lines",),
+    }.get(reason, ("prs", "lines") if material is Material.GITHUB else _ALL)
+    issue = Issue("2025-09", "org-a", None, material, affects, reason, source_date, source_months)
     expected = detail
-    if material is Material.GITHUB:
-        expected += "この月の PR の値を空欄にしました"
-        assert report.cross_org_issue_text(replace(issue, affects=("compared", "prs"))) == (
-            f"org-a: 2025-09{detail}チームの PR の増減を比べられません"
+    if affects == ("prs", "lines"):
+        expected += "この月の PR とマージした行の値を空欄にしました"
+        assert report.cross_org_issue_text(replace(issue, affects=("compared", *affects))) == (
+            f"org-a: 2025-09{detail}チームごとの変化を比べられません"
         )
     elif reason in (Reason.NO_SPEND, Reason.PARTIAL_SPEND, Reason.UNCONFIRMED_SPEND,
                     Reason.ANALYSIS_FAILED):
         compared = detail.replace(
             "この月の席と利用の値を空欄にしました",
-            "この月の席と利用の値を空欄にし、チームの PR の増減も比べられません",
+            "この月の席と利用の値を空欄にし、チームごとの変化も比べられません",
         )
-        assert report.cross_org_issue_text(replace(issue, affects=(*_ALL, "compared", "prs"))) == (
-            f"org-a: 2025-09{compared}"
-        )
-    assert report.cross_org_issue_text(issue) == f"org-a: 2025-09{expected}"
+        changed = replace(issue, affects=(*_ALL, "compared", "prs", "lines"))
+        assert report.cross_org_issue_text(changed) == f"org-a: 2025-09{compared}"
+    month = "" if reason is Reason.TRUNCATED_COMMITS else "2025-09"
+    assert report.cross_org_issue_text(issue) == f"org-a: {month}{expected}"
     if reason is Reason.DISTANT_MEMBERS:
         assert report.cross_org_issue_text(replace(issue, workspace="main")) == (
             f"org-a（main）: 2025-09{detail}"
@@ -745,6 +895,7 @@ def test_issue_text_for_month(reason, material, detail):
     Reason.NOT_BEFORE_PREVIOUS, Reason.NO_SEATS,
     Reason.GITHUB_NOT_CONFIGURED, Reason.NO_ROLE_OR_GITHUB_ID, Reason.EARLY_OVERLAPS_RECENT,
     Reason.MISSING_MATERIAL, Reason.TOO_FEW_PEOPLE,
+    Reason.NO_PRS, Reason.NOT_INCREASED, Reason.TOO_FEW_PRS, Reason.NO_RATIO,
 ])
 def test_issue_text_rejects_reasons_that_are_not_issues(reason):
     """期間・分母ゼロ・集まりだけの理由は注意の文にしない。"""

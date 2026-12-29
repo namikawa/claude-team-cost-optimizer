@@ -1565,6 +1565,9 @@ def test_commit_metrics_validate_totals_users_and_immutability():
     valid = CommitMetrics(ORG, MONTH, (a, b), 2, 3)
     assert a.email == "a@example.com"
     assert valid.totals == b.totals
+    for truncated in (-1, True, 1.5):
+        with pytest.raises(ValueError, match="truncated_prs"):
+            replace(valid, truncated_prs=truncated)
     for users, unresolved, counted in [((b, a), 2, 3), ((a, a), 0, 0), ((a, b), 0, 3),
                                         ((a, b), True, 2), ((a, b), 0, -1)]:
         with pytest.raises(ValueError):
@@ -1590,6 +1593,7 @@ def test_truncated_prs_use_the_same_rules_and_warnings_name_no_one():
         _pr(repository="outside", commits=commits, commit_count=260),
     )
     result = _commit_metrics(_cache(prs, complete=False))
+    assert result.truncated_prs == 2
     assert result.counted_commits == 249
     assert result.totals.commit_count == 248
     assert result.unresolved_author_commits == 1

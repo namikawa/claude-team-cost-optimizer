@@ -110,6 +110,24 @@ def person_direction(
     return Direction.SMALL
 
 
+def person_directions(
+    people: Sequence[Mapping[str, int | float]], before: Sequence[str], after: Sequence[str],
+    *, rate: float, minimum: int,
+) -> tuple[Direction, ...]:
+    """両期間の全月の値を持つ people から、各人の月平均の増減を入力順に返す。
+
+    両期間に1か月以上を使う。rate と minimum は割合と月あたりの差の下限。
+    集計の判定と複数の指標を組み合わせる人数に同じ向きを使えるようにする。
+    """
+    return tuple(
+        person_direction(
+            sum(person[month] for month in before), sum(person[month] for month in after),
+            len(before), len(after), rate=rate, minimum=minimum,
+        )
+        for person in people
+    )
+
+
 def judge_change(
     people: Sequence[Mapping[str, int | float]], early: Sequence[str], recent: Sequence[str],
     *, rate: float, check_rates: tuple[int | float, int | float], minimum: int,
@@ -122,18 +140,7 @@ def judge_change(
     if len(people) < 2 or not early or not recent:
         raise ValueError("増減の判定には2人以上と、両期間に1か月以上が必要です")
 
-    def directions(
-        before: Sequence[str], after: Sequence[str], ratio: float,
-    ) -> tuple[Direction, ...]:
-        return tuple(
-            person_direction(
-                sum(person[month] for month in before), sum(person[month] for month in after),
-                len(before), len(after), rate=ratio, minimum=minimum,
-            )
-            for person in people
-        )
-
-    original_directions = directions(early, recent, rate)
+    original_directions = person_directions(people, early, recent, rate=rate, minimum=minimum)
     original = Counter(original_directions)
     increased = original[Direction.INCREASED]
     decreased = original[Direction.DECREASED]
@@ -151,7 +158,7 @@ def judge_change(
         changed_by.append(Check.PERSON)
 
     def changes(before: Sequence[str], after: Sequence[str], ratio: float) -> bool:
-        trial = Counter(directions(before, after, ratio))
+        trial = Counter(person_directions(people, before, after, rate=ratio, minimum=minimum))
         current = _judgment(trial[Direction.INCREASED], trial[Direction.DECREASED], len(people))
         return current is not judgment
 

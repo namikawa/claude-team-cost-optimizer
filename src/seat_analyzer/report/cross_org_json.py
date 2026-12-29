@@ -9,11 +9,13 @@ from pathlib import Path
 from ..cross_org import (
     CrossOrgData,
     Group,
+    GroupLines,
     GroupPrs,
     Organization,
     OrganizationMonth,
     Period,
     PeriodValue,
+    PrDetails,
     Rules,
 )
 from .document import _atomic_write
@@ -73,26 +75,49 @@ def _rules(rules: Rules) -> dict:
         "change_rate": _json_number(rules.change_rate),
         "check_rates": [_json_number(rate) for rate in rules.check_rates],
         "min_pr_change": rules.min_pr_change,
+        "min_line_change": rules.min_line_change,
+        "quick_minutes": rules.quick_minutes,
+        "slow_min_prs": rules.slow_min_prs,
+        "slow_ratio": _json_number(rules.slow_ratio),
+        "slow_without_one_ratio": _json_number(rules.slow_without_one_ratio),
+        "commit_lookback_months": rules.commit_lookback_months,
+        "large_commit_lines": rules.large_commit_lines,
     }
 
 
-def _period_value(period: PeriodValue) -> dict:
-    return {
+def _period_value(period: PeriodValue, details: PrDetails | None) -> dict:
+    result = {
         "months": period.months,
         "total": _json_number(period.total),
         "median": _json_number(period.median),
         "mean": _json_number(period.mean),
         "reason": period.reason,
     }
+    if details is not None:
+        result["details"] = {
+            "hours_median": _json_number(details.hours_median),
+            "hours_p90": _json_number(details.hours_p90),
+            "quick": details.quick,
+            "quick_rate": _json_number(details.quick_rate),
+            "additions_median": _json_number(details.additions_median),
+            "existing": {
+                "count": details.existing_count,
+                "hours_median": _json_number(details.existing_hours_median),
+            },
+            "reason": details.reason,
+        }
+    return result
 
 
-def _prs(prs: GroupPrs) -> dict:
-    change = prs.change
+def _metric(
+    metric: GroupPrs | GroupLines, details: tuple[PrDetails | None, ...] = (None, None, None),
+) -> dict:
+    change = metric.change
     return {
         "periods": {
-            "early": _period_value(prs.early),
-            "previous": _period_value(prs.previous),
-            "recent": _period_value(prs.recent),
+            "early": _period_value(metric.early, details[0]),
+            "previous": _period_value(metric.previous, details[1]),
+            "recent": _period_value(metric.recent, details[2]),
         },
         "change": {
             "judgment": change.judgment,
@@ -103,7 +128,7 @@ def _prs(prs: GroupPrs) -> dict:
             "changed_by": change.changed_by,
             "changed_months": change.changed_months,
             "untestable": change.untestable,
-        },
+        } if change is not None else None,
         "months": [
             {
                 "month": month.month,
@@ -111,9 +136,20 @@ def _prs(prs: GroupPrs) -> dict:
                 "median": _json_number(month.median),
                 "reason": month.reason,
             }
-            for month in prs.months
+            for month in metric.months
         ],
     }
+
+
+def _prs(prs: GroupPrs) -> dict:
+    result = _metric(prs, (prs.early_details, prs.previous_details, prs.recent_details))
+    result["repositories"] = {
+        "existing_growth": _json_number(prs.repositories.existing_growth),
+        "new_share": _json_number(prs.repositories.new_share),
+        "reason": prs.repositories.reason,
+    }
+    result["slower"] = {"value": prs.slower.value, "reason": prs.slower.reason}
+    return result
 
 
 def _group(group: Group) -> dict:
@@ -125,6 +161,8 @@ def _group(group: Group) -> dict:
         "reason": group.reason,
         "missing": [{"month": item.month, "material": item.material} for item in group.missing],
         "prs": _prs(group.prs) if group.prs is not None else None,
+        "lines": _metric(group.lines) if group.lines is not None else None,
+        "prs_and_lines_increased": group.prs_and_lines_increased,
     }
 
 
@@ -144,6 +182,7 @@ def write_cross_org_data(data: CrossOrgData, path: Path) -> None:
                 "affects": issue.affects,
                 "reason": issue.reason,
                 "source_date": issue.source_date,
+                "source_months": issue.source_months,
             }
             for issue in data.issues
         ],

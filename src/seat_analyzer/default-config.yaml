@@ -195,6 +195,11 @@ cross_org:
   change_rate: 0.20             # 増減の境目。早い時期の月平均に対する割合
   check_rates: [0.10, 0.30]     # 判定の確かさを試す2つの割合。change_rate の上下を指定
   min_pr_change: 1              # 増減の境目とする月あたりの PR 件数の差の下限
+  min_line_change: 100          # 増減の境目とする月あたりのマージした行の差の下限
+  quick_minutes: 10             # 作成からこの分数以内にマージした PR を、短時間のマージと数える
+  slow_min_prs: 30              # 遅い側の判定に必要な早い時期と直近それぞれの PR 件数
+  slow_ratio: 2.0               # 遅い側の判定に使う P90 の倍率の下限
+  slow_without_one_ratio: 1.5   # 同じ1人を両期間から外したときの P90 の倍率の下限
 
 # claude.ai からの CSV 取得（collect --source claude）。ブラウザは専用プロファイルの
 # Google Chrome で、既定は不活性（organizations.<組織名>.claude_export を書いた組織だけが

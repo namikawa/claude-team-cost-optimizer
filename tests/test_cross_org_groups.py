@@ -4,6 +4,7 @@ import csv
 import json
 from collections import Counter
 from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -24,17 +25,19 @@ from seat_analyzer.cross_org import (
     MissingMaterial,
     MonthValue,
     PeriodValue,
+    PrDetails,
     Reason,
 )
 
 from .conftest import SPEND_HEADER, spend_row
-from .test_cli import GH_ORG, _pr_entry, _write_pr_cache
+from .test_cli import GH_ORG, _commit_entry, _pr_entry, _write_pr_cache
 
 _TARGET = "2025-09"
 _EARLY = ("2025-01", "2025-03")
 _RECENT = ("2025-07", "2025-08", _TARGET)
 _MONTHS = calendar_months.month_range(_EARLY[0], _TARGET)
-_AFFECTS = ("compared", "prs")
+_LOOKBACK = ("2024-10", "2024-11", "2024-12")
+_AFFECTS = ("compared", "prs", "lines")
 _SEAT_AFFECTS = ("seats", "requests", "requests_per_seat", *_AFFECTS)
 _TEAM = adoption.GroupScope.TEAM
 _DEPARTMENT = adoption.GroupScope.DEPARTMENT
@@ -89,7 +92,7 @@ def _write_seats(make_input, people, months, *, org="org-a", workspace=None):
 def _write_caches(input_dir, people, *, org="org-a", changes=None, missing=()):
     changes = changes or {}
     baseline = {person[4]: 1 for person in people if person[4] not in ("", "なし")}
-    for month in _MONTHS:
+    for month in (*_LOOKBACK, *_MONTHS):
         if month not in missing:
             write_month_prs(
                 input_dir, month, changes.get(month, baseline if month == _MONTHS[0] else {}),
@@ -379,26 +382,51 @@ def test_existing_seats_are_observed(comparable, cfg, seat_state):
         assert "compared" not in issue.affects
 
 
-@pytest.mark.parametrize(("missing", "previous_exists"), [("2025-05", False), ("2025-04", True)])
-def test_gap_outside_comparison_periods(make_input, cfg, missing, previous_exists):
+@pytest.mark.parametrize(("missing", "reason"), [
+    ("2025-05", Reason.NO_CACHE), ("2025-04", Reason.NO_CACHE),
+    ("2025-05", Reason.INCOMPLETE_CACHE),
+])
+def test_gap_outside_comparison_periods(make_input, cfg, missing, reason):
     """前の期間かその外だけが欠けても、早い時期と直近の比較は続く。"""
     _set_org(cfg)
     input_dir = _write_seats(make_input, _PEOPLE, _MONTHS[4:])
     write_members_info(input_dir, "org-a", _PEOPLE)
     _write_caches(input_dir, _PEOPLE, missing=(missing,))
+    if reason is Reason.INCOMPLETE_CACHE:
+        shared = _line_commit("2025-05", 1, 700, oid="a" * 40)
+        _write_pr_cache(
+            input_dir, month=missing, complete=False, entries=[
+                _sample_pr(missing, 1, commits=[shared]),
+            ],
+        )
+        _write_pr_cache(input_dir, month="2025-06", entries=[
+            _sample_pr("2025-06", 1, commits=[shared, _line_commit("2025-06", 1, 90)]),
+        ])
     built = _build(cfg, input_dir)
     group, = built.data.groups
     assert group.table == "main"
-    assert group.prs.months[_MONTHS.index(missing)] == MonthValue(
-        missing, None, None, Reason.NO_CACHE,
-    )
-    if previous_exists:
+    missing_value = MonthValue(missing, None, None, reason)
+    assert group.prs.months[_MONTHS.index(missing)] == missing_value
+    assert group.lines.months[_MONTHS.index(missing)] == missing_value
+    if missing == "2025-04":
         assert group.prs.previous == PeriodValue(("2025-05", "2025-06"), 0, 0, 0)
     else:
         assert group.prs.previous == PeriodValue((), None, None, None, Reason.MISSING_MATERIAL)
-    assert built.data.issues == (
-        Issue(missing, "org-a", None, Material.GITHUB, ("prs",), Reason.NO_CACHE),
-    )
+        assert group.prs.previous_details.reason is Reason.MISSING_MATERIAL
+    next_month, *later = _MONTHS[_MONTHS.index(missing) + 1:_MONTHS.index(missing) + 4]
+    expected = [Issue(missing, "org-a", None, Material.GITHUB, ("prs", "lines"), reason)]
+    if reason is Reason.NO_CACHE:
+        expected.append(_line_issue(next_month, Reason.NO_PREVIOUS_MONTH))
+    else:
+        later.insert(0, next_month)
+    expected.extend(_line_issue(month, Reason.INCOMPLETE_LOOKBACK, missing) for month in later)
+    assert built.data.issues == tuple(expected)
+    if missing == "2025-04":
+        assert group.lines.previous == PeriodValue(("2025-06",), 0, 0, 0)
+    elif reason is Reason.NO_CACHE:
+        assert group.lines.previous == PeriodValue((), None, None, None, Reason.MISSING_MATERIAL)
+    else:
+        assert group.lines.previous == PeriodValue(("2025-06",), 90, 0, 30)
 
 
 def test_gap_in_early_and_previous_periods(make_input, cfg):
@@ -534,8 +562,6 @@ def test_github_disabled_does_not_read_github(comparable, cfg, monkeypatch):
 
 def test_github_reads_each_month_once(comparable, cfg, monkeypatch):
     """対象月の対応表と各月のキャッシュを、重複除外で使う古い月も含めて1度だけ読む。"""
-    older = "2024-12"
-    write_month_prs(comparable, older, {})
     caches = []
     tables = []
     load_cache = github_collect.load_pr_cache
@@ -552,7 +578,7 @@ def test_github_reads_each_month_once(comparable, cfg, monkeypatch):
     monkeypatch.setattr(github_collect, "load_pr_cache", cache)
     monkeypatch.setattr(github_collect, "load_github_members", members)
     assert _build(cfg, comparable).data.groups[0].table == "main"
-    assert Counter(caches) == dict.fromkeys((*_MONTHS, older), 1)
+    assert Counter(caches) == dict.fromkeys((*_LOOKBACK, *_MONTHS), 1)
     assert tables == [_TARGET]
 
 
@@ -577,10 +603,13 @@ def test_group_pr_count_matches_month_inputs(comparable, cfg):
     {"compared": 3}, {"prs": object()}, {"reason": None}, {"reason": Reason.TOO_FEW_PEOPLE},
     {"reason": Reason.MISSING_MATERIAL}, {"reason": Reason.NO_CACHE},
     {"missing": (MissingMaterial(_TARGET, Material.GITHUB),)},
+    {"lines": object()}, {"prs_and_lines_increased": 0},
 ])
 def test_group_rejects_inconsistent_fields(changes):
     """集まりには比較人数・値・理由・材料不足の許された組だけを持たせる。"""
-    group = Group("org-a", _TEAM, "Nebula-AI", 4, None, Reason.EARLY_NOT_SET, (), None)
+    group = Group(
+        "org-a", _TEAM, "Nebula-AI", 4, None, Reason.EARLY_NOT_SET, (), None, None, None,
+    )
     with pytest.raises(ValueError, match="組み合わせが不正"):
         replace(group, **changes)
 
@@ -687,3 +716,332 @@ def test_later_members_info_issue(make_input, cfg, source_date):
         (Issue(_TARGET, "org-a", None, Material.MEMBERS_INFO, ("groups",),
                Reason.LATER_MEMBERS_INFO, source_date),) if source_date == "2025-10-01" else ()
     )
+
+
+def _sample_pr(month, number, person=1, *, repo="repo-a", hours=2, commits=None):
+    merged = datetime.fromisoformat(f"{month}-03T12:00:00+00:00")
+    created = merged - timedelta(hours=hours)
+    entry = _pr_entry(
+        number=number, repository=repo, login=f"login-{person}",
+        merged=merged.strftime("%Y-%m-%dT%H:%M:%SZ"), commits=commits,
+    )
+    return dict(entry, created_at=created.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def _line_commit(month, person, lines, *, oid=None, **fields):
+    key = int(month.replace("-", "")) * 1000 + person
+    return _commit_entry(
+        oid or f"{key:040x}", committed_at=f"{month}-02T00:00:00Z", additions=lines,
+        **{"author_login": f"login-{person}", **fields},
+    )
+
+
+def _write_line_prs(input_dir, month, lines, counts=(1, 1, 1)):
+    entries = []
+    for person, (total, count) in enumerate(zip(lines, counts, strict=True), 1):
+        for index in range(count):
+            commits = [_line_commit(month, person, total)] if index == 0 else None
+            entries.append(_sample_pr(month, len(entries) + 1, person, commits=commits))
+    _write_pr_cache(input_dir, month=month, entries=entries)
+
+
+def _line_issue(month, reason, *sources):
+    return Issue(month, "org-a", None, Material.GITHUB, ("lines",), reason, source_months=sources)
+
+
+def _remove_caches(input_dir, months):
+    cache = input_dir / "org-a" / github_collect.PR_CACHE_DIRNAME
+    for month in months:
+        github_collect.pr_cache_path(cache, month).unlink()
+
+
+def test_lines_period_uses_only_observed_months(comparable, cfg):
+    """欠けた月を外し、人ごとの月平均から期間の中央値と平均を出す。"""
+    _remove_caches(comparable, _LOOKBACK)
+    for month, lines in zip(
+        _MONTHS[:3], [(900, 900, 900), (100, 600, 900), (300, 200, 800)], strict=True,
+    ):
+        _write_line_prs(comparable, month, lines)
+    data = _build(cfg, comparable).data
+    group, = data.groups
+    assert group.lines.early == PeriodValue(("2025-02", "2025-03"), 2900, 400, 1450 / 3)
+    assert group.lines.months[:3] == (
+        MonthValue("2025-01", None, None, Reason.NO_PREVIOUS_MONTH),
+        MonthValue("2025-02", 1600, 600), MonthValue("2025-03", 1300, 300),
+    )
+    assert group.prs.early.months == _MONTHS[:3]
+    assert data.issues == (
+        _line_issue("2025-01", Reason.NO_PREVIOUS_MONTH),
+        _line_issue("2025-02", Reason.INCOMPLETE_LOOKBACK, "2024-11", "2024-12"),
+        _line_issue("2025-03", Reason.INCOMPLETE_LOOKBACK, "2024-12"),
+    )
+
+
+def test_lines_change_with_one_early_month(comparable, cfg):
+    """使える月が1つでも増減を比べ、月を外す試行はできないと記録する。"""
+    _set_org(cfg, early=("2025-01", "2025-02"))
+    _remove_caches(comparable, _LOOKBACK)
+    _write_line_prs(comparable, "2025-02", (100, 100, 300))
+    for month in _RECENT:
+        _write_line_prs(comparable, month, (300, 300, 300))
+    group, = _build(cfg, comparable).data.groups
+    assert group.lines.early.months == ("2025-02",)
+    assert group.lines.change == cross_org.Change(2, 1, 0, (Check.PERSON,), (), (Check.MONTH,))
+    assert group.lines.change.certain is False
+
+
+def test_lines_missing_for_all_early_months_keeps_prs(comparable, cfg):
+    """早い時期にコミットが無くても PR の値と主表への掲載を保つ。"""
+    logins = dict.fromkeys((person[4] for person in _PEOPLE), 1)
+    for month in _MONTHS[:3]:
+        write_month_prs(comparable, month, logins)
+    before, = _build(cfg, comparable).data.groups
+    for month in _MONTHS[:3]:
+        write_month_prs(comparable, month, logins, schema=1)
+    data = _build(cfg, comparable).data
+    group, = data.groups
+    assert group.table == "main"
+    assert group.lines.early == PeriodValue((), None, None, None, Reason.MISSING_MATERIAL)
+    assert group.lines.change is None and group.prs_and_lines_increased is None
+    assert group.prs == before.prs
+    assert data.issues == (
+        *(_line_issue(month, Reason.NO_COMMITS) for month in _MONTHS[:3]),
+        _line_issue("2025-04", Reason.NO_PREVIOUS_MONTH),
+        _line_issue("2025-05", Reason.INCOMPLETE_LOOKBACK, "2025-02", "2025-03"),
+        _line_issue("2025-06", Reason.INCOMPLETE_LOOKBACK, "2025-03"),
+    )
+
+
+def test_counts_people_who_increased_in_both(comparable, cfg):
+    """PR と行で増えた人数を別々に数え、共通する人だけを両方の増加に数える。"""
+    # 1人目の行は2割を超えて増えるが、差が月100行に届かない
+    for month in _MONTHS[:3]:
+        _write_line_prs(comparable, month, (200, 1000, 1000), (2, 2, 2))
+    for month in _RECENT:
+        _write_line_prs(comparable, month, (260, 2000, 2000), (4, 4, 2))
+    group, = _build(cfg, comparable).data.groups
+    assert (group.prs.change.increased, group.lines.change.increased) == (2, 2)
+    assert group.prs_and_lines_increased == 1
+
+
+def test_lines_missing_in_part_of_recent_keeps_pr_months(comparable, cfg):
+    """直近の一部で行だけが欠けても、PR は全月、行は使える月で増減を決める。"""
+    for month in _MONTHS[:3]:
+        _write_line_prs(comparable, month, (0, 0, 0))
+    for month in _RECENT[:2]:
+        _write_line_prs(comparable, month, (100, 100, 100))
+    logins = dict.fromkeys((person[4] for person in _PEOPLE), 4)
+    write_month_prs(comparable, _TARGET, logins, schema=1)
+    group, = _build(cfg, comparable).data.groups
+    assert group.prs.recent == PeriodValue(_RECENT, 18, 2, 2)
+    assert group.lines.recent == PeriodValue(_RECENT[:2], 600, 100, 100)
+    assert group.prs_and_lines_increased == 3
+
+
+@pytest.mark.parametrize("lookback", [0, 3])
+def test_lines_keep_values_when_lookback_is_disabled_or_incomplete(comparable, cfg, lookback):
+    """月数0では前月を求めず、集めかけの前月からは使える分を使う。"""
+    cfg["github"]["commit_lookback_months"] = lookback
+    if lookback == 0:
+        _remove_caches(comparable, _LOOKBACK)
+    else:
+        write_month_prs(comparable, "2024-12", {}, complete=False)
+    _write_line_prs(comparable, "2025-01", (10, 20, 30))
+    data = _build(cfg, comparable).data
+    group, = data.groups
+    assert all(month.reason is None for month in group.lines.months)
+    assert group.lines.months[0] == MonthValue("2025-01", 60, 20)
+    assert data.issues == (
+        tuple(_line_issue(month, Reason.INCOMPLETE_LOOKBACK, "2024-12") for month in _MONTHS[:3])
+        if lookback else ()
+    )
+
+
+def test_truncated_commits_issue_combines_months(comparable, cfg):
+    """保存分だけを数えた PR が複数月にあっても、対象月の1件にまとめる。"""
+    truncated = ("2025-02", "2025-08")
+    for month in truncated:
+        commits = [
+            _line_commit(month, 1, 2, oid=f"{int(month.replace('-', '')) * 1000 + index:040x}")
+            for index in range(250)
+        ]
+        entry = dict(_sample_pr(month, 1, commits=commits), commit_count=251)
+        _write_pr_cache(comparable, month=month, entries=[entry])
+    data = _build(cfg, comparable).data
+    assert data.issues == (_line_issue(_TARGET, Reason.TRUNCATED_COMMITS, *truncated),)
+    group, = data.groups
+    assert [row.total for row in group.lines.months if row.month in truncated] == [500, 500]
+
+
+def test_line_issues_require_a_comparable_group(comparable, cfg):
+    """比べる人が2人で行の値を載せない組織には、行だけの注意を出さない。"""
+    _remove_caches(comparable, _LOOKBACK)
+    write_month_prs(comparable, "2025-01", {"login-1": 1, "login-2": 1})
+    data = _build(cfg, comparable).data
+    group, = data.groups
+    assert group.reason is Reason.TOO_FEW_PEOPLE
+    assert group.compared == 2 and group.lines is None
+    assert data.issues == ()
+
+
+def test_existing_repositories_use_each_groups_early_prs(make_input, cfg):
+    """もとからの所を各集まりの早い時期だけで決め、名前の大小文字をそろえる。"""
+    comet = tuple(_person(index, team="Comet") for index in range(4, 7))
+    people = (*_PEOPLE, *comet)
+    _set_org(cfg)
+    input_dir = _write_seats(make_input, people, _MONTHS[4:])
+    write_members_info(input_dir, "org-a", people)
+    _write_caches(input_dir, people)
+    repos = {"names": ["repo-a", "Repo-B", "repo-c", "repo-d"], "excluded": 0}
+    for month, specifications in (
+        ("2025-01", [(i, "repo-a" if i <= 3 else "repo-b", 2) for i in range(1, 7)]),
+        ("2025-03", [(3, "repo-d", 2)]),
+        ("2025-05", [(1, "repo-c", 6)]),
+        (_TARGET, [(1, "REPO-A", 4), (1, "repo-b", 12), (2, "repo-c", 12), (2, "repo-a", 2),
+                   (3, "repo-d", 2), (4, "repo-b", 1)]),
+    ):
+        entries = [
+            _sample_pr(month, n, person, repo=repo, hours=hours)
+            for n, (person, repo, hours) in enumerate(specifications, 1)
+        ]
+        _write_pr_cache(input_dir, month=month, entries=entries, repositories=repos)
+    comet, nebula = _build(cfg, input_dir).data.groups
+    assert nebula.prs.recent_details == PrDetails(5, 4, 12, 0, 10, 3, 2)
+    assert nebula.prs.repositories == cross_org.RepositoryGrowth(3 / 4, 2)
+    assert nebula.prs.previous_details == PrDetails(1, 6, 6, 0, 10, 0, None)
+    assert comet.prs.previous_details == PrDetails(0, None, None, 0, None, 0, None, Reason.NO_PRS)
+    assert comet.prs.recent_details.existing_count == 1
+
+
+def test_slower_tail_does_not_need_previous_prs(make_input, cfg):
+    """前の期間が0件でも、早い時期と直近の PR だけで遅い側を判定する。"""
+    _set_org(cfg)
+    input_dir = _write_seats(make_input, _PEOPLE, _MONTHS[4:])
+    write_members_info(input_dir, "org-a", _PEOPLE)
+    _write_caches(input_dir, _PEOPLE)
+    for month, hours in (("2025-01", 2), (_TARGET, 4)):
+        _write_pr_cache(input_dir, month=month, entries=[
+            _sample_pr(month, number, (number - 1) // 10 + 1, hours=hours)
+            for number in range(1, 31)
+        ])
+    group, = _build(cfg, input_dir).data.groups
+    assert group.prs.previous_details.reason is Reason.NO_PRS
+    assert group.prs.slower == cross_org.SlowerTail(True)
+
+
+def test_lines_match_month_inputs_for_compared_people(make_input, cfg):
+    """重複・帰属・マージ・上限を人 × 月と共有し、比べる人の行だけを足す。"""
+    _set_org(cfg)
+    people = (*_PEOPLE, _person(4, team="Comet"))
+    input_dir = _write_seats(make_input, people, _RECENT)
+    write_members_info(input_dir, "org-a", people)
+    _write_caches(input_dir, people)
+    duplicate = _line_commit("2025-08", 1, 7, oid=f"{1:040x}")
+    _write_pr_cache(input_dir, month="2025-08", entries=[
+        _sample_pr("2025-08", 1, commits=[duplicate]),
+    ])
+    specs = [
+        (20, {"is_merge": True}), (5000, {}), (5001, {}),
+        (30, {"author_login": "claude"}), (40, {"author_login": None}),
+        (50, {"author_login": "outsider"}), (60, {"author_login": "LOGIN-2"}),
+        (80, {"author_login": "login-4"}), (9, {}),
+    ]
+    commits = [duplicate, *(
+        _line_commit(_TARGET, 1, lines, oid=f"{index:040x}", **fields)
+        for index, (lines, fields) in enumerate(specs, 2)
+    )]
+    _write_pr_cache(input_dir, month=_TARGET, entries=[
+        _sample_pr(_TARGET, 1, 3, commits=commits),
+        dict(_sample_pr(_TARGET, 2), merge_commit_oid=commits[-1]["oid"]),
+        dict(
+            _sample_pr(_TARGET, 3, commits=[_line_commit(_TARGET, 1, 70)]),
+            author_login="example-bot", author_type="Bot",
+        ),
+    ])
+    org_input = input_dir / "org-a"
+    result = analyze.analyze_org(org_input, _TARGET, cfg, "org-a")
+    caches = month_materials.PrCaches(org_input / github_collect.PR_CACHE_DIRNAME, GH_ORG)
+    subjects = month_materials.github_subjects(result)
+    loaded = month_materials.load_github_month(org_input, _TARGET, cfg, caches, subjects)
+    github = month_materials.github_month(org_input, _TARGET, cfg, loaded, subjects)
+    inputs = adoption.month_inputs(
+        result, github, otel=adoption.OTEL_NOT_CONFIGURED,
+        outside_org_min_lines=cfg["adoption"]["outside_org_min_lines"],
+    )
+    group, = _build(cfg, input_dir).data.groups
+    compared_emails = {person[0] for person in _PEOPLE}
+    assert group.lines.months[-1].total == 5200
+    assert group.lines.months[-1].total == sum(
+        row.lines_added_capped for row in inputs.rows if row.email in compared_emails
+    )
+    assert sum(row.lines_added_capped for row in inputs.rows) == 5280
+    assert sum(
+        user.totals.lines_added for user in github.commits.users if user.email in compared_emails
+    ) == 10201
+
+
+@pytest.mark.parametrize(("minimum", "judgment"), [
+    (100, Judgment.INCREASED), (101, Judgment.MIXED),
+])
+def test_min_line_change_controls_judgment(comparable, cfg, minimum, judgment):
+    """月100行の増加を、月あたりの行の下限が100なら増、101なら小幅と数える。"""
+    cfg["cross_org"]["min_line_change"] = minimum
+    for month in _RECENT:
+        _write_line_prs(comparable, month, (100, 100, 100))
+    group, = _build(cfg, comparable).data.groups
+    assert group.lines.change.judgment is judgment
+
+
+@pytest.mark.parametrize(("component", "changes"), [
+    ("prs", {"early_details": PrDetails(1, 1, 1, 0, 1, 1, 1)}),
+    ("prs", {"previous_details": PrDetails(None, None, None, None, None, None, None,
+                                          Reason.MISSING_MATERIAL)}),
+    ("lines", {"change": None}),
+    ("lines", {"early": PeriodValue((), None, None, None, Reason.MISSING_MATERIAL)}),
+    ("group", {"lines": None}),
+    ("group", {"prs_and_lines_increased": None}),
+    ("group", {"prs_and_lines_increased": -1}),
+    ("group", {"prs_and_lines_increased": 1}),
+])
+def test_comparable_values_reject_inconsistent_fields(comparable, cfg, component, changes):
+    """比べられる集まりの各期間、判定、両方が増えた人数の食い違いを拒む。"""
+    group, = _build(cfg, comparable).data.groups
+    value = group if component == "group" else getattr(group, component)
+    with pytest.raises(ValueError):
+        replace(value, **changes)
+
+
+def test_existing_repositories_with_overlapping_periods(make_input, cfg):
+    """早い時期と前の期間で重なる月をそれぞれで数え、新旧は早い時期で決める。"""
+    _set_org(cfg, early=("2025-05", "2025-06"))
+    input_dir = _write_seats(make_input, _PEOPLE, _MONTHS[3:])
+    write_members_info(input_dir, "org-a", _PEOPLE)
+    _write_caches(input_dir, _PEOPLE)
+    repos = {"names": ["repo-a", "repo-b", "repo-c"], "excluded": 0}
+    for month, specifications in (
+        ("2025-04", [(1, "repo-c")]),
+        ("2025-05", [(1, "repo-a"), (2, "repo-b")]),
+        ("2025-06", [(3, "repo-a")]),
+        (_TARGET, [(1, "repo-a"), (1, "repo-c"), (2, "repo-b"), (3, "repo-c")]),
+    ):
+        entries = [
+            _sample_pr(month, n, person, repo=repo)
+            for n, (person, repo) in enumerate(specifications, 1)
+        ]
+        _write_pr_cache(input_dir, month=month, entries=entries, repositories=repos)
+    group, = _build(cfg, input_dir).data.groups
+    details = (group.prs.early_details, group.prs.previous_details, group.prs.recent_details)
+    assert [(period.count, period.existing_count) for period in details] == [(3, 3), (4, 3), (4, 2)]
+    assert group.prs.repositories == cross_org.RepositoryGrowth(4 / 9, None, Reason.NOT_INCREASED)
+
+
+def test_pr_details_use_quick_setting_and_additions(comparable, cfg):
+    """短時間の設定と PR の追加行が、件数・割合・大きさに反映される。"""
+    cfg["cross_org"]["quick_minutes"] = 120
+    _write_pr_cache(comparable, month=_TARGET, entries=[
+        dict(_sample_pr(_TARGET, number, hours=hours), additions=additions)
+        for number, (hours, additions) in enumerate(((4, 10), (12, 20), (12, 60), (2, 100)), 1)
+    ])
+    group, = _build(cfg, comparable).data.groups
+    details = group.prs.recent_details
+    assert (details.quick, details.quick_rate, details.additions_median) == (1, 0.25, 40)

@@ -13,17 +13,25 @@ from .change import (
     Judgment as Judgment,
     judge_change as judge_change,
     person_direction as person_direction,
+    person_directions as person_directions,
 )
 from .periods import (
     compare_periods as compare_periods,
     usage_start as usage_start,
 )
 from .pipeline import build as build
+from .pr_details import (
+    MergedPr as MergedPr,
+    repository_growth as repository_growth,
+    slower_tail as slower_tail,
+    summarize_prs as summarize_prs,
+)
 from .values import (
     AnalysisFailure as AnalysisFailure,
     CrossOrgBuild as CrossOrgBuild,
     CrossOrgData as CrossOrgData,
     Group as Group,
+    GroupLines as GroupLines,
     GroupPrs as GroupPrs,
     Issue as Issue,
     Material as Material,
@@ -34,6 +42,9 @@ from .values import (
     Period as Period,
     Periods as Periods,
     PeriodValue as PeriodValue,
+    PrDetails as PrDetails,
     Reason as Reason,
+    RepositoryGrowth as RepositoryGrowth,
     Rules as Rules,
+    SlowerTail as SlowerTail,
 )

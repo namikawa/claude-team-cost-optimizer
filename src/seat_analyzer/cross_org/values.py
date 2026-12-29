@@ -41,6 +41,22 @@ class Reason(enum.StrEnum):
     NO_REPOSITORY_LIST = "no_repository_list"
     # その月の GitHub の収集が完了していない
     INCOMPLETE_CACHE = "incomplete_cache"
+    # その月のキャッシュがコミットを持たない
+    NO_COMMITS = "no_commits"
+    # 直前の月のキャッシュが無いか、コミットを持たない
+    NO_PREVIOUS_MONTH = "no_previous_month"
+    # 重複を除くための前の月のキャッシュがそろっていない（値はある）
+    INCOMPLETE_LOOKBACK = "incomplete_lookback"
+    # コミットが250件を超え、保存分だけを数えた PR がある（値はある）
+    TRUNCATED_COMMITS = "truncated_commits"
+    # 期間の PR が0件で時間・割合・大きさを出せない
+    NO_PRS = "no_prs"
+    # PR の月あたりの件数が増えておらず、増えた分の割合を出せない
+    NOT_INCREASED = "not_increased"
+    # 早い時期か直近の PR が slow_min_prs 件未満
+    TOO_FEW_PRS = "too_few_prs"
+    # 遅い側の境目の比を出せない
+    NO_RATIO = "no_ratio"
     # GitHub 分析を有効にしていない組織
     GITHUB_NOT_CONFIGURED = "github_not_configured"
     # 職種と GitHub ID の両方を記入した人が、集まりに1人もいない
@@ -101,7 +117,7 @@ _ALL_VALUES = ("seats", "requests", "requests_per_seat")
 _REQUEST_VALUES = ("requests", "requests_per_seat")
 _SPEND_REASONS = (Reason.NO_SPEND, Reason.PARTIAL_SPEND, Reason.UNCONFIRMED_SPEND)
 _MISSING_MONTH_REASONS = (*_SPEND_REASONS, Reason.ANALYSIS_FAILED)
-_COMPARISON_VALUES = ("compared", "prs")
+_COMPARISON_VALUES = ("compared", "prs", "lines")
 _UNAVAILABLE_GROUP_REASONS = (
     Reason.GITHUB_NOT_CONFIGURED, Reason.NO_ROLE_OR_GITHUB_ID, Reason.EARLY_NOT_SET,
     Reason.EARLY_OVERLAPS_RECENT, Reason.MISSING_MATERIAL,
@@ -176,6 +192,9 @@ class Issue:
     workspace は入れ子の配置でスペースに固有の注意だけが持つ。組織を外す注意の
     affects は organization。離れた一覧と対象月より後の members-info の注意は、
     採用したファイルの日付を source_date に持つ。
+    source_months は原因になった月の昇順で、month（影響する月）と区別する。
+    incomplete_lookback では重複除外の材料がそろわなかった前の月、truncated_commits では
+    保存分だけを数えた PR がある月を持ち、ほかの注意では空にする。
     """
 
     month: str
@@ -185,6 +204,7 @@ class Issue:
     affects: tuple[str, ...]
     reason: Reason
     source_date: str | None = None
+    source_months: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -192,8 +212,12 @@ class Rules:
     """全組織で適用する比較条件。設定の検査を終えてから作る。
 
     roles は職種名（前後の空白を除き設定順）、min_people は集まりと比較の人数の下限。
-    min_early_prs は早い時期の最初の2か月の PR 件数、min_pr_change は月あたりの差の下限。
+    min_early_prs は早い時期の最初の2か月の PR 件数の下限。
+    min_pr_change と min_line_change は PR と行の月あたりの差の下限。
     change_rate は増減の割合、check_rates は確かさを試す低い割合と高い割合の順。
+    quick_minutes は短時間と数える分数、slow_min_prs は遅い側の判定の件数の下限。
+    slow_ratio と slow_without_one_ratio は P90 の倍率の下限（全員、同じ1人を除いた場合）。
+    commit_lookback_months と large_commit_lines は重複除外の月数と、大きな変更を除く境目。
     適用値を集計と出力で共有し、結果の比較条件を再現できるようにする。
     """
 
@@ -203,16 +227,27 @@ class Rules:
     change_rate: int | float
     check_rates: tuple[int | float, int | float]
     min_pr_change: int
+    min_line_change: int
+    quick_minutes: int
+    slow_min_prs: int
+    slow_ratio: int | float
+    slow_without_one_ratio: int | float
+    commit_lookback_months: int
+    large_commit_lines: int
 
     @classmethod
     def from_config(cls, cfg: dict) -> Rules:
         """検査済みの共通設定から、職種名と各下限・割合を取り出す。"""
         section = cfg["cross_org"]
+        github = cfg["github"]
         low, high = section["check_rates"]
         return cls(
             tuple(role.strip() for role in section["roles"]),
             section["min_people"], section["min_early_prs"], section["change_rate"],
             (low, high), section["min_pr_change"],
+            section["min_line_change"], section["quick_minutes"], section["slow_min_prs"],
+            section["slow_ratio"], section["slow_without_one_ratio"],
+            github["commit_lookback_months"], github["large_commit_lines"],
         )
 
 
@@ -264,23 +299,157 @@ class MonthValue:
 
 
 @dataclass(frozen=True)
+class PrDetails:
+    """期間の全 PR の件数、マージまでの時間の中央値・P90、短時間の件数と追加行の中央値。
+
+    existing_count と existing_hours_median はもとからのリポジトリだけの件数と時間の中央値。
+    期間に値が無ければ reason だけを持つ。観測できた0件は、3つの件数を0とし、中央値と P90
+    が決まらないため no_prs を持つ。1件以上なら reason は無く、もとからの PR が0件の
+    ときだけ、その時間の中央値を欠く。短時間ともとからの件数は全件数を超えない。
+    """
+
+    count: int | None
+    hours_median: float | None
+    hours_p90: float | None
+    quick: int | None
+    additions_median: int | float | None
+    existing_count: int | None
+    existing_hours_median: float | None
+    reason: Reason | None = None
+
+    def __post_init__(self) -> None:
+        counts = (self.count, self.quick, self.existing_count)
+        if any(
+            count is not None and (isinstance(count, bool) or not isinstance(count, int))
+            for count in counts
+        ):
+            raise TypeError("PR の件数は整数が必要です")
+        summaries = (self.hours_median, self.hours_p90, self.additions_median)
+        all_summaries = (*summaries, self.existing_hours_median)
+        if self.count is None:
+            valid = (
+                self.reason is not None and self.reason is not Reason.NO_PRS
+                and all(value is None for value in (*counts, *all_summaries))
+            )
+        elif self.count == 0:
+            valid = (
+                self.reason is Reason.NO_PRS and self.quick == self.existing_count == 0
+                and all(value is None for value in all_summaries)
+            )
+        else:
+            valid = (
+                self.reason is None and self.quick is not None and self.existing_count is not None
+                and 0 <= self.quick <= self.count and 0 <= self.existing_count <= self.count
+                and all(value is not None for value in summaries)
+                and (self.existing_hours_median is None) == (self.existing_count == 0)
+            )
+        if not valid:
+            raise ValueError("期間の PR の件数・時間・大きさ・理由の組み合わせが不正です")
+
+    @property
+    def quick_rate(self) -> float | None:
+        """短時間の件数を全件数で割る。分母が無いときは None。"""
+        if not self.count or self.quick is None:
+            return None
+        return self.quick / self.count
+
+
+@dataclass(frozen=True)
+class RepositoryGrowth:
+    """もとからの所での伸びと、増えた分のうち新しい所の割合。
+
+    全体の月あたりの件数が増えず割合の分母が無いときだけ not_increased を持つ。
+    """
+
+    existing_growth: float
+    new_share: float | None
+    reason: Reason | None = None
+
+    def __post_init__(self) -> None:
+        expected = Reason.NOT_INCREASED if self.new_share is None else None
+        if self.reason is not expected:
+            raise ValueError("新しいリポジトリの割合と理由の組み合わせが不正です")
+
+
+@dataclass(frozen=True)
+class SlowerTail:
+    """遅い1割の境目が延びたかと、判定できない場合の理由。
+
+    件数が少ないか比を出せないときは理由だけを持ち、延びなかった場合と区別する。
+    """
+
+    value: bool | None
+    reason: Reason | None = None
+
+    def __post_init__(self) -> None:
+        if self.value is not None and not isinstance(self.value, bool):
+            raise TypeError("遅い側の判定は真偽値が必要です")
+        valid = (
+            self.reason is Reason.TOO_FEW_PRS or self.reason is Reason.NO_RATIO
+            if self.value is None else self.reason is None
+        )
+        if not valid:
+            raise ValueError("遅い側の判定と理由の組み合わせが不正です")
+
+
+@dataclass(frozen=True)
 class GroupPrs:
-    """比べる人だけの PR の早い時期・前・直近、増減判定、年月順の月別値。"""
+    """比べる人だけの PR の早い時期・前・直近、増減判定、年月順の月別値。
+
+    各期間の details は件数や欠けの理由が期間値と一致する。repositories は新旧の内訳、
+    slower は遅い側の判定。すべて同じ PR から計算した値を持つ。
+    """
 
     early: PeriodValue
     previous: PeriodValue
     recent: PeriodValue
     change: Change
     months: tuple[MonthValue, ...]
+    early_details: PrDetails
+    previous_details: PrDetails
+    recent_details: PrDetails
+    repositories: RepositoryGrowth
+    slower: SlowerTail
+
+    def __post_init__(self) -> None:
+        for period, details in (
+            (self.early, self.early_details), (self.previous, self.previous_details),
+            (self.recent, self.recent_details),
+        ):
+            if details.count != period.total or (
+                period.reason is not None and details.reason is not period.reason
+            ):
+                raise ValueError("PR の期間合計と詳細の件数・欠けの理由が一致しません")
+
+
+@dataclass(frozen=True)
+class GroupLines:
+    """比べる人のマージした行の早い時期・前・直近、増減判定、年月順の月別値。
+
+    期間値は使える月だけで求め、月別値には欠けた月も残す。早い時期と直近に使える月が
+    ある場合だけ change を持ち、判定できない場合を区別する。
+    """
+
+    early: PeriodValue
+    previous: PeriodValue
+    recent: PeriodValue
+    change: Change | None
+    months: tuple[MonthValue, ...]
+
+    def __post_init__(self) -> None:
+        if (self.change is not None) != bool(self.early.months and self.recent.months):
+            raise ValueError("行の判定は早い時期と直近に使える月がある場合だけ必要です")
 
 
 @dataclass(frozen=True)
 class Group:
     """組織内の集まりの種別・名前（組織全体は空文字）と、対象月の在席人数。
 
-    比較できる集まりは compared に対象人数、prs にその人たちだけの値を持つ。
+    比較できる集まりは compared に対象人数、prs と lines にその人たちだけの値を持つ。
+    行の判定がある場合だけ両方が増えた人数を持ち、それぞれで増えた人数を超えない。
     人数が足りないときも compared は決まる。ほかの理由では人数を決められないため
-    compared と prs は空。missing は材料不足のときだけ、足りない月と材料を持つ。
+    compared は空。比較できない集まりでは値を持たず、材料不足のときだけ missing に
+    足りない月と材料を持つ。
     """
 
     organization: str
@@ -291,10 +460,24 @@ class Group:
     reason: Reason | None
     missing: tuple[MissingMaterial, ...]
     prs: GroupPrs | None
+    lines: GroupLines | None
+    prs_and_lines_increased: int | None
 
     def __post_init__(self) -> None:
+        both = self.prs_and_lines_increased
+        if both is not None and (isinstance(both, bool) or not isinstance(both, int)):
+            raise TypeError("PR と行の両方が増えた人数は整数が必要です")
         if self.reason is None:
-            valid = self.compared is not None and self.prs is not None and not self.missing
+            valid = (
+                self.compared is not None and self.prs is not None and self.lines is not None
+                and not self.missing
+            )
+            if valid and self.lines.change is not None:
+                valid = both is not None and 0 <= both <= min(
+                    self.prs.change.increased, self.lines.change.increased,
+                )
+            else:
+                valid = valid and both is None
         elif self.reason is Reason.TOO_FEW_PEOPLE:
             valid = self.compared is not None and self.prs is None and not self.missing
         else:
@@ -303,6 +486,8 @@ class Group:
                 and self.compared is None and self.prs is None
                 and bool(self.missing) == (self.reason is Reason.MISSING_MATERIAL)
             )
+        if self.reason is not None:
+            valid = valid and self.lines is None and both is None
         if not valid:
             raise ValueError("集まりの比較人数・値・比べられない理由の組み合わせが不正です")
 

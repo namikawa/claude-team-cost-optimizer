@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -84,6 +84,28 @@ def _later_members_info_issue(result: analyze.OrgAnalysisResult) -> Issue | None
     return None
 
 
+def _line_issues(
+    org: str, target_month: str, github: Mapping[str, groups.GithubGroupMonth],
+) -> Iterable[Issue]:
+    """行だけの欠けと集計の制約を知らせ、取得上限に達した月は1件にまとめる。"""
+    truncated = []
+    for month, value in sorted(github.items()):
+        if value.lines is Reason.NO_COMMITS or value.lines is Reason.NO_PREVIOUS_MONTH:
+            yield Issue(month, org, None, Material.GITHUB, ("lines",), value.lines)
+        if value.lookback:
+            yield Issue(
+                month, org, None, Material.GITHUB, ("lines",), Reason.INCOMPLETE_LOOKBACK,
+                source_months=value.lookback,
+            )
+        if value.truncated:
+            truncated.append(month)
+    if truncated:
+        yield Issue(
+            target_month, org, None, Material.GITHUB, ("lines",), Reason.TRUNCATED_COMMITS,
+            source_months=tuple(truncated),
+        )
+
+
 def _build_organization(
     org: str, org_input: Path, month: str, cfg: dict,
     issues: list[Issue], failures: list[AnalysisFailure],
@@ -163,33 +185,37 @@ def _build_organization(
         issues.append(later)
 
     members = None
-    prs = {}
+    github = {}
     if github_org is not None:
         members = github_collect.load_github_members(org_input, cfg, month)
         if groups.comparison_period_reason(periods) is None:
             first = min(periods.early.months[:1] + periods.previous.months[:1])
             months = calendar_months.month_range(first, month)
-            prs = groups.load_pr_months(org_input, result, cfg, github_org, members, months)
+            github = groups.load_github_months(org_input, result, cfg, github_org, members, months)
             compared_months = set(periods.early.months) | set(periods.recent.months)
             issues.extend(
                 Issue(
                     current, org, None, Material.GITHUB,
-                    _COMPARISON_VALUES if current in compared_months else ("prs",), value,
+                    _COMPARISON_VALUES if current in compared_months else ("prs", "lines"),
+                    value.prs,
                 )
-                for current, value in prs.items() if isinstance(value, Reason)
+                for current, value in github.items() if isinstance(value.prs, Reason)
             )
             unavailable = [
                 replace(issue, affects=(*issue.affects, *_COMPARISON_VALUES))
                 if issue.month in periods.recent.months else issue for issue in unavailable
             ]
     issues.extend(unavailable)
-    return organization, groups.build_groups(
-        organization, analyzed, materials.months[-1], rules, members, prs,
+    org_groups = groups.build_groups(
+        organization, analyzed, materials.months[-1], rules, members, github,
     )
+    if any(group.reason is None for group in org_groups):
+        issues.extend(_line_issues(org, month, github))
+    return organization, org_groups
 
 
 def build(orgs: Iterable[tuple[str, Path]], month: str, cfg: dict) -> CrossOrgBuild:
-    """全組織の席と利用、集まりの PR を集計し、注意と端末用の失敗理由を返す。
+    """全組織の席と利用、集まりの PR とマージした行を集計し、注意と失敗理由を返す。
 
     対象月の分析が止まる入力の欠けや不整合は、組織名を添えて呼び出し側へ伝える。
     """

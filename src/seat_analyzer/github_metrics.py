@@ -744,6 +744,7 @@ class CommitMetrics:
     totals は対象者だけの合計で、unresolved の行数は含まない。
 
     warnings は集計の制約を伝える文字列の tuple で、呼び出し側がその順で通知できる。
+    truncated_prs は保存されたコミットだけを数えた、コミットが250件を超える PR の本数。
     """
 
     github_org: str
@@ -752,6 +753,7 @@ class CommitMetrics:
     unresolved_author_commits: int
     counted_commits: int
     warnings: tuple[str, ...] = ()
+    truncated_prs: int = 0
 
     def __post_init__(self) -> None:
         if not is_github_org_name(self.github_org):
@@ -764,7 +766,7 @@ class CommitMetrics:
         emails = [user.email for user in self.users]
         if emails != sorted(set(emails)):
             raise ValueError("users は email の昇順・重複なしにしてください")
-        for name in ("unresolved_author_commits", "counted_commits"):
+        for name in ("unresolved_author_commits", "counted_commits", "truncated_prs"):
             if not _is_count(getattr(self, name)):
                 raise ValueError(f"{name} には0以上の整数が必要です")
         if self.totals.commit_count + self.unresolved_author_commits != self.counted_commits:
@@ -906,4 +908,5 @@ def commit_metrics(
         unresolved_author_commits=unresolved,
         counted_commits=counted,
         warnings=tuple(warnings),
+        truncated_prs=truncated,
     )

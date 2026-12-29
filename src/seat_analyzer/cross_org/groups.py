@@ -1,17 +1,27 @@
-"""対象月の集まりと比べる人を決め、同じ人たちの PR を集計する。"""
+"""対象月の集まりと比べる人を決め、同じ人たちの PR とマージした行を集計する。"""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean, median
 
-from .. import adoption, analyze, github_collect, ingest, month_materials
-from .change import judge_change
+from .. import (
+    adoption,
+    analyze,
+    github_collect,
+    github_metrics,
+    ingest,
+    month_materials,
+)
+from .change import Direction, judge_change, person_directions
+from .pr_details import MergedPr, repository_growth, slower_tail, summarize_prs
 from .values import (
     _MATERIAL_ORDER,
     Group,
+    GroupLines,
     GroupPrs,
     Material,
     MissingMaterial,
@@ -20,11 +30,27 @@ from .values import (
     Period,
     Periods,
     PeriodValue,
+    PrDetails,
     Reason,
     Rules,
 )
 
-_PrMonth = dict[str, int] | Reason
+_MonthlyValues = dict[str, int] | Reason
+
+
+@dataclass(frozen=True)
+class GithubGroupMonth:
+    """対象月の在席者に帰属する email 別の PR 件数と行、またはそれぞれの欠けの理由。
+
+    details は PR を数えられる月だけに持つ。lookback は行を数えた月の重複除外に
+    不足した月の昇順、truncated は保存分だけを数えた PR があったかを示す。
+    """
+
+    prs: _MonthlyValues
+    lines: _MonthlyValues
+    details: tuple[MergedPr, ...] = ()
+    lookback: tuple[str, ...] = ()
+    truncated: bool = False
 
 
 def group_members(
@@ -82,75 +108,174 @@ def select_compared_people(
     )
 
 
-def load_pr_months(
+def load_github_months(
     org_input: Path, result: analyze.OrgAnalysisResult, cfg: dict, github_org: str,
     members: github_collect.GithubMembers, months: Iterable[str],
-) -> dict[str, _PrMonth]:
-    """月ごとに、対象月の在席者・対応表による email 別の PR 件数か、欠けの理由を返す。
+) -> dict[str, GithubGroupMonth]:
+    """対象月の在席者と対応表で、月ごとの PR と行、または欠けの理由を返す。
 
     完了したキャッシュと一覧がそろえば0件も値に含める。同じキャッシュは、前の月の
     重複除外でも使い回す。対応表やキャッシュの入力エラーは呼び出し側へ伝える。
     """
     caches = month_materials.PrCaches(org_input / github_collect.PR_CACHE_DIRNAME, github_org)
     subjects = month_materials.github_subjects(result)
-    values: dict[str, _PrMonth] = {}
+    values: dict[str, GithubGroupMonth] = {}
     for month in months:
         loaded = month_materials.load_github_month(
             org_input, month, cfg, caches, subjects, members=members,
         )
         github = month_materials.github_month(org_input, month, cfg, loaded, subjects)
+        reason = None
         if github.state is adoption.GithubData.NO_CACHE:
-            values[month] = Reason.NO_CACHE
+            reason = Reason.NO_CACHE
         elif github.state is adoption.GithubData.NO_REPOSITORY_LIST:
-            values[month] = Reason.NO_REPOSITORY_LIST
+            reason = Reason.NO_REPOSITORY_LIST
         elif github.cache_complete is False:
-            values[month] = Reason.INCOMPLETE_CACHE
+            reason = Reason.INCOMPLETE_CACHE
+        if reason is not None:
+            values[month] = GithubGroupMonth(reason, reason)
+            continue
+
+        # 一覧のあるキャッシュでは PR の集計が必ずある
+        prs = {user.email: user.merged_pr_count for user in github.metrics.users}
+        details = tuple(
+            MergedPr(email, pr.repository.lower(), github_metrics.lead_time_hours(pr), pr.additions)
+            for email, pr in github_metrics.attributed_prs(
+                loaded.cache, members, loaded.cache.repositories, subjects,
+            )
+        )
+        commits = github.commits
+        if commits is None:
+            values[month] = GithubGroupMonth(prs, Reason(github.state.value), details)
         else:
-            # 一覧のあるキャッシュでは PR の集計が必ずある
-            values[month] = {user.email: user.merged_pr_count for user in github.metrics.users}
+            lines = {user.email: user.totals.lines_added_capped for user in commits.users}
+            values[month] = GithubGroupMonth(
+                prs, lines, details, tuple(sorted(month for month, _ in loaded.lookback)),
+                commits.truncated_prs > 0,
+            )
     return values
 
 
-def _period_value(period: Period, counts: Mapping[str, tuple[int, ...]]) -> PeriodValue:
+def _period_value(
+    period: Period, people: tuple[dict[str, int], ...], *, allow_partial: bool = False,
+) -> PeriodValue:
     if not period.months:
         return PeriodValue((), None, None, None, period.reason)
-    if any(month not in counts for month in period.months):
+    months = tuple(month for month in period.months if month in people[0])
+    if not months or (not allow_partial and months != period.months):
         return PeriodValue((), None, None, None, Reason.MISSING_MATERIAL)
-    sums = tuple(map(sum, zip(*(counts[month] for month in period.months), strict=True)))
-    averages = [total / len(period.months) for total in sums]
-    return PeriodValue(period.months, sum(sums), median(averages), mean(averages))
+    sums = [sum(person[month] for month in months) for person in people]
+    averages = [total / len(months) for total in sums]
+    return PeriodValue(months, sum(sums), median(averages), mean(averages))
+
+
+def _people_values(
+    compared: tuple[str, ...], values: Mapping[str, _MonthlyValues],
+) -> tuple[dict[str, int], ...]:
+    known = {month: counts for month, counts in values.items() if isinstance(counts, dict)}
+    return tuple({month: counts[email] for month, counts in known.items()} for email in compared)
+
+
+def _month_values(
+    values: Mapping[str, _MonthlyValues], people: tuple[dict[str, int], ...],
+) -> tuple[MonthValue, ...]:
+    months = []
+    for month, value in sorted(values.items()):
+        if isinstance(value, Reason):
+            months.append(MonthValue(month, None, None, value))
+        else:
+            monthly = [person[month] for person in people]
+            months.append(MonthValue(month, sum(monthly), median(monthly)))
+    return tuple(months)
 
 
 def compare_prs(
-    compared: tuple[str, ...], periods: Periods, prs: Mapping[str, _PrMonth], rules: Rules,
+    compared: tuple[str, ...], periods: Periods, github: Mapping[str, GithubGroupMonth],
+    rules: Rules,
 ) -> GroupPrs:
     """固定した人の PR を月別・期間別に集計し、早い時期と直近の増減を判定する。
 
-    compared は下限を満たす人の照合用 email、prs は数える全月の値か理由。
+    compared は下限を満たす人の照合用 email、github は数える全月の PR と行の材料。
     早い時期と直近の全月に件数がそろう場合だけ呼ぶ。途中の欠月は月別値にも残す。
     """
-    counts = {}
-    months = []
-    for month, value in sorted(prs.items()):
-        if isinstance(value, Reason):
-            months.append(MonthValue(month, None, None, value))
-            continue
-        monthly = tuple(value[email] for email in compared)
-        counts[month] = monthly
-        months.append(MonthValue(month, sum(monthly), median(monthly)))
-
-    judged_months = (*periods.early.months, *periods.recent.months)
-    people = tuple(
-        dict(zip(judged_months, values, strict=True))
-        for values in zip(*(counts[month] for month in judged_months), strict=True)
-    )
+    values = {month: value.prs for month, value in github.items()}
+    people = _people_values(compared, values)
+    early = _period_value(periods.early, people)
+    previous = _period_value(periods.previous, people)
+    recent = _period_value(periods.recent, people)
     change = judge_change(
-        people, periods.early.months, periods.recent.months, rate=rules.change_rate,
+        people, early.months, recent.months, rate=rules.change_rate,
         check_rates=rules.check_rates, minimum=rules.min_pr_change,
     )
+    subjects = set(compared)
+
+    def period_prs(period: PeriodValue) -> tuple[MergedPr, ...]:
+        return tuple(
+            pr for month in period.months for pr in github[month].details if pr.email in subjects
+        )
+
+    early_prs = period_prs(early)
+    recent_prs = period_prs(recent)
+    existing = {pr.repository for pr in early_prs}
+    early_details = summarize_prs(early_prs, existing, rules.quick_minutes)
+    previous_details = (
+        summarize_prs(period_prs(previous), existing, rules.quick_minutes)
+        if previous.reason is None
+        else PrDetails(None, None, None, None, None, None, None, previous.reason)
+    )
+    recent_details = summarize_prs(recent_prs, existing, rules.quick_minutes)
     return GroupPrs(
-        _period_value(periods.early, counts), _period_value(periods.previous, counts),
-        _period_value(periods.recent, counts), change, tuple(months),
+        early, previous, recent, change, _month_values(values, people),
+        early_details, previous_details, recent_details,
+        repository_growth(early_details, len(early.months), recent_details, len(recent.months)),
+        slower_tail(early_prs, recent_prs, rules),
+    )
+
+
+def compare_lines(
+    compared: tuple[str, ...], periods: Periods, github: Mapping[str, GithubGroupMonth],
+    rules: Rules,
+) -> GroupLines:
+    """同じ人のマージした行を、各期間で値がある月だけで比べる。
+
+    compared と github は PR の比較と同じ人・月の材料。早い時期と直近のどちらかに
+    使える月が無ければ判定を出さず、月別値には欠けの理由を残す。
+    """
+    values = {month: value.lines for month, value in github.items()}
+    people = _people_values(compared, values)
+    early = _period_value(periods.early, people, allow_partial=True)
+    previous = _period_value(periods.previous, people, allow_partial=True)
+    recent = _period_value(periods.recent, people, allow_partial=True)
+    change = None
+    if early.months and recent.months:
+        change = judge_change(
+            people, early.months, recent.months, rate=rules.change_rate,
+            check_rates=rules.check_rates, minimum=rules.min_line_change,
+        )
+    return GroupLines(early, previous, recent, change, _month_values(values, people))
+
+
+def _increased_in_both(
+    compared: tuple[str, ...], prs: GroupPrs, lines: GroupLines,
+    github: Mapping[str, GithubGroupMonth], rules: Rules,
+) -> int:
+    pr_people = _people_values(compared, {
+        month: github[month].prs for month in (*prs.early.months, *prs.recent.months)
+    })
+    line_people = _people_values(compared, {
+        month: github[month].lines for month in (*lines.early.months, *lines.recent.months)
+    })
+    pr_directions = person_directions(
+        pr_people, prs.early.months, prs.recent.months,
+        rate=rules.change_rate, minimum=rules.min_pr_change,
+    )
+    line_directions = person_directions(
+        line_people, lines.early.months, lines.recent.months,
+        rate=rules.change_rate, minimum=rules.min_line_change,
+    )
+    return sum(
+        pr is Direction.INCREASED and line is Direction.INCREASED
+        for pr, line in zip(pr_directions, line_directions, strict=True)
     )
 
 
@@ -164,7 +289,7 @@ def comparison_period_reason(periods: Periods) -> Reason | None:
 
 
 def _missing_materials(
-    org: Organization, prs: Mapping[str, _PrMonth],
+    org: Organization, github: Mapping[str, GithubGroupMonth],
 ) -> tuple[MissingMaterial, ...]:
     periods = org.periods
     summaries = {summary.month: summary for summary in org.months}
@@ -181,7 +306,7 @@ def _missing_materials(
     missing.extend(
         MissingMaterial(month, Material.GITHUB)
         for month in {*periods.early.months, *periods.recent.months}
-        if isinstance(prs[month], Reason)
+        if isinstance(github[month].prs, Reason)
     )
     return tuple(sorted(missing, key=lambda item: (item.month, _MATERIAL_ORDER[item.material])))
 
@@ -207,11 +332,11 @@ def _group_reason(
 def build_groups(
     org: Organization, analyzed: Mapping[str, month_materials.AnalyzedMonth],
     target: month_materials.AnalyzedMonth, rules: Rules,
-    members: github_collect.GithubMembers | None, prs: Mapping[str, _PrMonth],
+    members: github_collect.GithubMembers | None, github: Mapping[str, GithubGroupMonth],
 ) -> tuple[Group, ...]:
     """対象月の在席者で集まりを作り、比較値か最初に当てはまった理由を返す。
 
-    members は GitHub 設定のある組織だけが持つ。prs はさらに期間が比較できる組織
+    members は GitHub 設定のある組織だけが持つ。github はさらに期間が比較できる組織
     だけが持ち、支出と独立に数える。直近の在席は各月の分析が成り立った場合に使う。
     """
     rows = target.inputs.rows
@@ -220,11 +345,13 @@ def build_groups(
     periods = org.periods
     period_reason = comparison_period_reason(periods)
     comparable = members is not None and period_reason is None
-    missing = _missing_materials(org, prs) if comparable else ()
+    missing = _missing_materials(org, github) if comparable else ()
     available_counts = {}
     recent_seats = ()
     if comparable and not missing:
-        available_counts = {month: value for month, value in prs.items() if isinstance(value, dict)}
+        available_counts = {
+            month: value.prs for month, value in github.items() if isinstance(value.prs, dict)
+        }
         recent_seats = tuple(
             {row.email for row in analyzed[month].inputs.rows} for month in periods.recent.months
         )
@@ -232,7 +359,7 @@ def build_groups(
     for (scope, name), people in grouped.items():
         reason = _group_reason(people, github_ids, members is not None, period_reason, missing)
         compared = None
-        values = None
+        prs = lines = both = None
         if reason is None:
             compared_people = select_compared_people(
                 people, github_ids, available_counts, periods.early.months, recent_seats, rules,
@@ -241,9 +368,12 @@ def build_groups(
             if compared < rules.min_people:
                 reason = Reason.TOO_FEW_PEOPLE
             else:
-                values = compare_prs(compared_people, periods, prs, rules)
+                prs = compare_prs(compared_people, periods, github, rules)
+                lines = compare_lines(compared_people, periods, github, rules)
+                if lines.change is not None:
+                    both = _increased_in_both(compared_people, prs, lines, github, rules)
         result.append(Group(
             org.name, scope, name, len(people), compared, reason,
-            missing if reason is Reason.MISSING_MATERIAL else (), values,
+            missing if reason is Reason.MISSING_MATERIAL else (), prs, lines, both,
         ))
     return tuple(result)

@@ -637,7 +637,10 @@ def _validate_cross_org(cfg: dict, errors: list[str]) -> None:
             errors.append("cross_org.roles は空でない文字列を1つ以上持つリストが必要です")
         elif len({role.strip() for role in roles}) != len(roles):
             errors.append("cross_org.roles は前後の空白を除いた職種名が重複しないようにしてください")
-        for key, minimum in (("min_people", 3), ("min_early_prs", 1), ("min_pr_change", 1)):
+        for key, minimum in (
+            ("min_people", 3), ("min_early_prs", 1), ("min_pr_change", 1),
+            ("min_line_change", 1), ("quick_minutes", 1), ("slow_min_prs", 1),
+        ):
             value = common.get(key)
             if not _is_integer(value) or value < minimum:
                 errors.append(f"cross_org.{key} は {minimum} 以上の整数が必要です")
@@ -652,6 +655,18 @@ def _validate_cross_org(cfg: dict, errors: list[str]) -> None:
             errors.append("cross_org.check_rates の各値は 0 より大きい有限な数値が必要です")
         elif valid_rate and not checks[0] < rate < checks[1]:
             errors.append("cross_org.check_rates は 1つ目 < change_rate < 2つ目 にしてください")
+        slow_ratios = {}
+        for key in ("slow_ratio", "slow_without_one_ratio"):
+            value = common.get(key)
+            if _is_finite(value) and value > 1:
+                slow_ratios[key] = value
+            else:
+                errors.append(f"cross_org.{key} は 1 より大きい有限な数値が必要です")
+        if (
+            len(slow_ratios) == 2
+            and slow_ratios["slow_without_one_ratio"] > slow_ratios["slow_ratio"]
+        ):
+            errors.append("cross_org.slow_without_one_ratio は slow_ratio 以下にしてください")
     else:
         errors.append("cross_org セクションが辞書ではありません")
 

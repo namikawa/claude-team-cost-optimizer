@@ -11,6 +11,7 @@ from seat_analyzer.cross_org import (
     Judgment,
     judge_change,
     person_direction,
+    person_directions,
 )
 
 _EARLY = ("2025-01", "2025-02", "2025-03")
@@ -26,6 +27,14 @@ def _people(rows, early=_EARLY, recent=_RECENT):
 
 def _judge(people, early=_EARLY, recent=_RECENT):
     return judge_change(people, early, recent, rate=0.2, check_rates=(0.1, 0.3), minimum=1)
+
+
+def test_person_directions_preserves_people_order():
+    """全員の増・小幅・減を入力した人の順に返す。"""
+    people = _people((_SHRINKING, _GROWING, _STABLE))
+    assert person_directions(people, _EARLY, _RECENT, rate=0.2, minimum=1) == (
+        Direction.DECREASED, Direction.INCREASED, Direction.SMALL,
+    )
 
 
 @pytest.mark.parametrize(("before", "after", "m", "n", "rate", "expected"), [
