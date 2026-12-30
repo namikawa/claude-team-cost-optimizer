@@ -2140,6 +2140,7 @@ def test_cross_org_config_accepts_months_and_keeps_omitted_defaults(tmp_path):
         "change_rate": 0.2, "check_rates": [0.1, 0.3], "min_pr_change": 1,
         "min_line_change": 100, "quick_minutes": 10, "slow_min_prs": 30,
         "slow_ratio": 2.0, "slow_without_one_ratio": 1.5,
+        "min_request_change": 1000, "step_ratio": 1.3, "holidays": [],
     }
 
 
@@ -2253,3 +2254,34 @@ def test_cross_org_config_cli_reports_invalid_settings(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "organizations.org-a.cross_org.early" in err
     assert "organizations.org-a.cross_org.rollout" in err
+
+
+@pytest.mark.parametrize(("key", "value", "message"), [
+    ("min_request_change", "0", "1 以上の整数"),
+    ("min_request_change", "true", "1 以上の整数"),
+    ("min_request_change", "1.5", "1 以上の整数"),
+    ("step_ratio", "1", "1 より大きい有限"),
+    ("step_ratio", ".inf", "1 より大きい有限"),
+    ("step_ratio", "true", "1 より大きい有限"),
+    ("holidays", "[5]", "引用符"),
+    ("holidays", "[2025-05-05]", "引用符"),
+    ("holidays", '["2025-02-29"]', "2025-02-29.*実在"),
+    ("holidays", '["2025-5-5"]', "2025-5-5.*実在"),
+    ("holidays", '["20250505"]', "20250505.*実在"),
+    ("holidays", '["2025-W19-1"]', "2025-W19-1.*実在"),
+    ("holidays", '["２０２５-０５-０５"]', "２０２５-０５-０５.*実在"),
+    ("holidays", '["2025-05-05 "]', "2025-05-05 .*実在"),
+    ("holidays", '["0000-01-01"]', "0000-01-01.*実在"),
+    ("holidays", '["2025-05-05", "2025-05-05"]', "重複"),
+])
+def test_cross_org_config_rejects_invalid_request_trend_rules(tmp_path, key, value, message):
+    """使う量の下限・倍率の境目・日付の書式と実在性を検査する。"""
+    path = _override(tmp_path, f"cross_org:\n  {key}: {value}\n")
+    with pytest.raises(ValueError, match=rf"cross_org\.{key}.*{message}"):
+        load_config(path)
+
+
+def test_cross_org_config_accepts_weekend_holidays_in_any_order(tmp_path):
+    """土日の日付を受け付け、設定で日付の順を問わない。"""
+    path = _override(tmp_path, 'cross_org:\n  holidays: ["2025-05-04", "2025-05-03"]\n')
+    assert load_config(path)["cross_org"]["holidays"] == ["2025-05-04", "2025-05-03"]

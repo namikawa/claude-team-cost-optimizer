@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..cross_org import Issue, Reason
+from ..cross_org import BusinessCalendar, Issue, Reason
 
 _SPEND_TEXT = {
     Reason.NO_SPEND: "支出レポートが無い",
@@ -45,7 +45,10 @@ def cross_org_issue_text(issue: Issue) -> str:
     elif reason is Reason.ANALYSIS_FAILED:
         detail = f" を分析できないため、{usage_blank}"
     elif reason is Reason.UNKNOWN_REQUESTS:
-        detail = " は回数の決まらない人がいるため、この月の利用の値を空欄にしました"
+        if issue.affects == ("primary_requests",):
+            detail = " は主製品の回数の決まらない人がいるため、チームの使う量の値を空欄にしました"
+        else:
+            detail = " は回数の決まらない人がいるため、この月の利用の値を空欄にしました"
     elif reason is Reason.DISTANT_MEMBERS:
         detail = (
             f" の席は {issue.source_date} のメンバー一覧で数えました"
@@ -79,3 +82,12 @@ def cross_org_issue_text(issue: Issue) -> str:
     else:
         raise ValueError(f"{reason} は注意に使う理由ではありません")
     return f"{target}: {issue.month}{detail}"
+
+
+def provisional_calendar_text(calendar: BusinessCalendar) -> str:
+    """平日の休みが未指定の年を連ね、営業日補正が暫定になる理由を一文で伝える。"""
+    years = "・".join(calendar.provisional_years)
+    return (
+        f"{years} 年は cross_org.holidays に平日の休みの指定が無いため、"
+        "土日だけを除いて営業日を数えました（月ごとの伸びは暫定の値です）"
+    )

@@ -1,8 +1,8 @@
-"""対象月の集まりと比べる人を決め、同じ人たちの PR とマージした行を集計する。"""
+"""対象月の集まりと比べる人を決め、同じ人たちの PR・行・主製品の回数を集計する。"""
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +11,7 @@ from statistics import mean, median
 from .. import (
     adoption,
     analyze,
+    calendar_months,
     github_collect,
     github_metrics,
     ingest,
@@ -18,11 +19,15 @@ from .. import (
 )
 from .change import Direction, judge_change, person_directions
 from .pr_details import MergedPr, repository_growth, slower_tail, summarize_prs
+from .trend import measure_trend
 from .values import (
     _MATERIAL_ORDER,
     Group,
     GroupLines,
     GroupPrs,
+    GroupRequests,
+    IncreasedPeople,
+    LinesPerRequest,
     Material,
     MissingMaterial,
     MonthValue,
@@ -32,10 +37,13 @@ from .values import (
     PeriodValue,
     PrDetails,
     Reason,
+    RequestDetails,
     Rules,
+    Trend,
 )
 
 _MonthlyValues = dict[str, int] | Reason
+_PersonValues = tuple[dict[str, int | float], ...]
 
 
 @dataclass(frozen=True)
@@ -157,7 +165,7 @@ def load_github_months(
 
 
 def _period_value(
-    period: Period, people: tuple[dict[str, int], ...], *, allow_partial: bool = False,
+    period: Period, people: _PersonValues, *, allow_partial: bool = False,
 ) -> PeriodValue:
     if not period.months:
         return PeriodValue((), None, None, None, period.reason)
@@ -170,33 +178,47 @@ def _period_value(
 
 
 def _people_values(
-    compared: tuple[str, ...], values: Mapping[str, _MonthlyValues],
-) -> tuple[dict[str, int], ...]:
+    compared: tuple[str, ...], values: Mapping[str, Mapping[str, int | float] | Reason],
+) -> _PersonValues:
     known = {month: counts for month, counts in values.items() if isinstance(counts, dict)}
     return tuple({month: counts[email] for month, counts in known.items()} for email in compared)
 
 
-def _month_values(
-    values: Mapping[str, _MonthlyValues], people: tuple[dict[str, int], ...],
-) -> tuple[MonthValue, ...]:
+def _monthly_series(
+    values: Mapping[str, Mapping[str, int | float] | Reason], people: _PersonValues,
+    base_months: tuple[str, ...], after: str, target: str, rules: Rules,
+    *, no_base: Reason | None = None,
+) -> tuple[tuple[MonthValue, ...], Trend]:
+    series = {
+        month: value if isinstance(value, Reason) else tuple(person[month] for person in people)
+        for month, value in sorted(values.items())
+    }
+    if no_base is not None:
+        trend, ratios = Trend((), None, None, no_base), {}
+    else:
+        trend, ratios = measure_trend(
+            series, base_months, after, target, rules.holidays, rules.step_ratio,
+        )
     months = []
-    for month, value in sorted(values.items()):
+    for month, value in series.items():
         if isinstance(value, Reason):
-            months.append(MonthValue(month, None, None, value))
+            months.append(MonthValue(month, None, None, None, reason=value))
         else:
-            monthly = [person[month] for person in people]
-            months.append(MonthValue(month, sum(monthly), median(monthly)))
-    return tuple(months)
+            months.append(MonthValue(
+                month, sum(value), median(value), mean(value), ratios.get(month),
+            ))
+    return tuple(months), trend
 
 
 def compare_prs(
     compared: tuple[str, ...], periods: Periods, github: Mapping[str, GithubGroupMonth],
     rules: Rules,
-) -> GroupPrs:
+) -> tuple[GroupPrs, tuple[Direction, ...]]:
     """固定した人の PR を月別・期間別に集計し、早い時期と直近の増減を判定する。
 
     compared は下限を満たす人の照合用 email、github は数える全月の PR と行の材料。
     早い時期と直近の全月に件数がそろう場合だけ呼ぶ。途中の欠月は月別値にも残す。
+    行と使う量の人数を集計するため、元の PR の向きも compared の順で返す。
     """
     values = {month: value.prs for month, value in github.items()}
     people = _people_values(compared, values)
@@ -206,6 +228,9 @@ def compare_prs(
     change = judge_change(
         people, early.months, recent.months, rate=rules.change_rate,
         check_rates=rules.check_rates, minimum=rules.min_pr_change,
+    )
+    directions = person_directions(
+        people, early.months, recent.months, rate=rules.change_rate, minimum=rules.min_pr_change,
     )
     subjects = set(compared)
 
@@ -224,12 +249,16 @@ def compare_prs(
         else PrDetails(None, None, None, None, None, None, None, previous.reason)
     )
     recent_details = summarize_prs(recent_prs, existing, rules.quick_minutes)
+    months, trend = _monthly_series(
+        values, people, early.months, periods.early.months[-1], recent.months[-1], rules,
+    )
     return GroupPrs(
-        early, previous, recent, change, _month_values(values, people),
+        early, previous, recent, change, months,
         early_details, previous_details, recent_details,
         repository_growth(early_details, len(early.months), recent_details, len(recent.months)),
         slower_tail(early_prs, recent_prs, rules),
-    )
+        trend,
+    ), directions
 
 
 def compare_lines(
@@ -252,23 +281,19 @@ def compare_lines(
             people, early.months, recent.months, rate=rules.change_rate,
             check_rates=rules.check_rates, minimum=rules.min_line_change,
         )
-    return GroupLines(early, previous, recent, change, _month_values(values, people))
+    months, trend = _monthly_series(
+        values, people, early.months, periods.early.months[-1], periods.recent.months[-1], rules,
+    )
+    return GroupLines(early, previous, recent, change, months, trend)
 
 
 def _increased_in_both(
-    compared: tuple[str, ...], prs: GroupPrs, lines: GroupLines,
+    compared: tuple[str, ...], pr_directions: tuple[Direction, ...], lines: GroupLines,
     github: Mapping[str, GithubGroupMonth], rules: Rules,
 ) -> int:
-    pr_people = _people_values(compared, {
-        month: github[month].prs for month in (*prs.early.months, *prs.recent.months)
-    })
     line_people = _people_values(compared, {
         month: github[month].lines for month in (*lines.early.months, *lines.recent.months)
     })
-    pr_directions = person_directions(
-        pr_people, prs.early.months, prs.recent.months,
-        rate=rules.change_rate, minimum=rules.min_pr_change,
-    )
     line_directions = person_directions(
         line_people, lines.early.months, lines.recent.months,
         rate=rules.change_rate, minimum=rules.min_line_change,
@@ -276,6 +301,103 @@ def _increased_in_both(
     return sum(
         pr is Direction.INCREASED and line is Direction.INCREASED
         for pr, line in zip(pr_directions, line_directions, strict=True)
+    )
+
+
+def _request_values(
+    org: Organization, analyzed: Mapping[str, month_materials.AnalyzedMonth],
+    compared: tuple[str, ...],
+) -> dict[str, dict[str, float] | Reason]:
+    recent = org.periods.recent.months
+    first = min(org.usage_start or recent[0], recent[0])
+    summaries = {summary.month: summary for summary in org.months}
+    values = {}
+    for month in calendar_months.month_range(first, recent[-1]):
+        summary = summaries[month]
+        if summary.seats is None:
+            values[month] = summary.reason
+            continue
+        counts = adoption.primary_requests(analyzed[month].result, compared)
+        known = {email: count for email, count in counts.items() if count is not None}
+        values[month] = known if len(known) == len(counts) else Reason.UNKNOWN_REQUESTS
+    return values
+
+
+def _request_details(
+    period: PeriodValue, people: _PersonValues, line_totals: Mapping[str, int],
+) -> RequestDetails:
+    if period.reason is not None:
+        return RequestDetails(
+            None, None, LinesPerRequest((), None, None, period.reason), period.reason,
+        )
+    top = max(sum(person[month] for month in period.months) for person in people)
+    share = top / period.total if period.total else None
+    months = tuple(month for month in period.months if month in line_totals)
+    if months:
+        lines = sum(line_totals[month] for month in months)
+        requests = sum(person[month] for person in people for month in months)
+        reason = None if requests else Reason.NO_REQUESTS
+        per_request = LinesPerRequest(months, lines, requests, reason)
+    else:
+        per_request = LinesPerRequest((), None, None, Reason.MISSING_MATERIAL)
+    return RequestDetails(top, share, per_request, None if period.total else Reason.NO_REQUESTS)
+
+
+def _increased_requests(
+    people: _PersonValues, previous: PeriodValue, recent: PeriodValue,
+    pr_directions: tuple[Direction, ...], rules: Rules,
+) -> IncreasedPeople | None:
+    if not previous.months or not recent.months:
+        return None
+    directions = person_directions(
+        people, previous.months, recent.months,
+        rate=rules.change_rate, minimum=rules.min_request_change,
+    )
+    counts = Counter(
+        pr for pr, request in zip(pr_directions, directions, strict=True)
+        if request is Direction.INCREASED
+    )
+    return IncreasedPeople(
+        counts[Direction.INCREASED], counts[Direction.SMALL], counts[Direction.DECREASED],
+    )
+
+
+def _compare_requests(
+    org: Organization, analyzed: Mapping[str, month_materials.AnalyzedMonth],
+    compared: tuple[str, ...], lines: GroupLines, pr_directions: tuple[Direction, ...],
+    rules: Rules,
+) -> GroupRequests:
+    values = _request_values(org, analyzed, compared)
+    people = _people_values(compared, values)
+    periods = org.periods
+    first_use = _period_value(periods.first_use, people)
+    previous = _period_value(periods.previous, people)
+    recent = _period_value(periods.recent, people)
+    line_totals = {month.month: month.total for month in lines.months if month.total is not None}
+    used_every_month = (
+        sum(all(person[month] > 0 for month in recent.months) for person in people)
+        if recent.months else None
+    )
+    target = periods.recent.months[-1]
+    start = org.usage_start
+    base_months = ()
+    no_base = None
+    if start is None:
+        no_base = Reason.NO_USAGE_START
+    elif (last := calendar_months.add_months(start, 2)) > target:
+        no_base = Reason.TOO_FEW_MONTHS
+    else:
+        base_months = calendar_months.month_range(start, last)
+    months, trend = _monthly_series(
+        values, people, base_months, start or target, target, rules, no_base=no_base,
+    )
+    return GroupRequests(
+        first_use, previous, recent,
+        _request_details(first_use, people, line_totals),
+        _request_details(previous, people, line_totals),
+        _request_details(recent, people, line_totals),
+        months, trend, used_every_month,
+        _increased_requests(people, previous, recent, pr_directions, rules),
     )
 
 
@@ -359,7 +481,7 @@ def build_groups(
     for (scope, name), people in grouped.items():
         reason = _group_reason(people, github_ids, members is not None, period_reason, missing)
         compared = None
-        prs = lines = both = None
+        prs = lines = both = requests = None
         if reason is None:
             compared_people = select_compared_people(
                 people, github_ids, available_counts, periods.early.months, recent_seats, rules,
@@ -368,12 +490,15 @@ def build_groups(
             if compared < rules.min_people:
                 reason = Reason.TOO_FEW_PEOPLE
             else:
-                prs = compare_prs(compared_people, periods, github, rules)
+                prs, pr_directions = compare_prs(compared_people, periods, github, rules)
                 lines = compare_lines(compared_people, periods, github, rules)
                 if lines.change is not None:
-                    both = _increased_in_both(compared_people, prs, lines, github, rules)
+                    both = _increased_in_both(compared_people, pr_directions, lines, github, rules)
+                requests = _compare_requests(
+                    org, analyzed, compared_people, lines, pr_directions, rules,
+                )
         result.append(Group(
             org.name, scope, name, len(people), compared, reason,
-            missing if reason is Reason.MISSING_MATERIAL else (), prs, lines, both,
+            missing if reason is Reason.MISSING_MATERIAL else (), prs, lines, both, requests,
         ))
     return tuple(result)

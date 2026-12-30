@@ -8,6 +8,7 @@ config.yaml は差分だけを書く上書きファイルとして扱う。モ�
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import math
 import os
 import re
@@ -640,6 +641,7 @@ def _validate_cross_org(cfg: dict, errors: list[str]) -> None:
         for key, minimum in (
             ("min_people", 3), ("min_early_prs", 1), ("min_pr_change", 1),
             ("min_line_change", 1), ("quick_minutes", 1), ("slow_min_prs", 1),
+            ("min_request_change", 1),
         ):
             value = common.get(key)
             if not _is_integer(value) or value < minimum:
@@ -667,6 +669,10 @@ def _validate_cross_org(cfg: dict, errors: list[str]) -> None:
             and slow_ratios["slow_without_one_ratio"] > slow_ratios["slow_ratio"]
         ):
             errors.append("cross_org.slow_without_one_ratio は slow_ratio 以下にしてください")
+        step_ratio = common.get("step_ratio")
+        if not _is_finite(step_ratio) or step_ratio <= 1:
+            errors.append("cross_org.step_ratio は 1 より大きい有限な数値が必要です")
+        _validate_cross_org_holidays(common.get("holidays"), errors)
     else:
         errors.append("cross_org セクションが辞書ではありません")
 
@@ -695,6 +701,28 @@ def _validate_cross_org(cfg: dict, errors: list[str]) -> None:
             errors.append(f"{where}.rollout は引用符で囲んだ文字列で指定してください")
         elif rollout and not calendar_months.is_month(rollout):
             errors.append(f"{where}.rollout は YYYY-MM 形式で指定してください")
+
+
+def _validate_cross_org_holidays(holidays: object, errors: list[str]) -> None:
+    if not isinstance(holidays, list):
+        errors.append("cross_org.holidays はリストで指定してください")
+        return
+    if any(not isinstance(day, str) for day in holidays):
+        errors.append("cross_org.holidays の各日は引用符で囲んだ文字列で指定してください")
+    seen = set()
+    for day in holidays:
+        if not isinstance(day, str):
+            continue
+        try:
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
+                raise ValueError
+            dt.date.fromisoformat(day)
+        except ValueError:
+            errors.append(f"cross_org.holidays の {day!r} は YYYY-MM-DD 形式の実在する日が必要です")
+            continue
+        if day in seen:
+            errors.append(f"cross_org.holidays の {day!r} が重複しています")
+        seen.add(day)
 
 
 def _validate_claude_export(cfg: dict, errors: list[str]) -> None:

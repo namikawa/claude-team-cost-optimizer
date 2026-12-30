@@ -1723,3 +1723,18 @@ def test_otel_group_without_ok_state_forbids_each_metric(name):
     """月の状態が ok 以外の行は、13項目のどれも値を持たない。"""
     with pytest.raises(ValueError, match=name):
         _group(**{name: _OTEL_GROUP_VALUES[name]})
+
+
+def test_primary_requests_without_seats_or_spend_rows(make_input):
+    """席の無い人も数え、明細なしの0回と主製品を特定できない回数を区別する。"""
+    known = spend_row("unseated@x.jp", 1.0)
+    unknown = dict(zip(SPEND_HEADER.split(","), spend_row("unknown@x.jp", 1.0).split(","),
+                       strict=True))
+    unknown.update({"Request Count": "5", "Product": ""})
+    input_dir = make_input(
+        {MONTH: [known, ",".join(unknown.values())]},
+        members=["idle@x.jp,Standard", "unknown@x.jp,Standard"], org=ORG,
+    )
+    assert adoption.primary_requests(
+        _analyze(input_dir), ("unseated@x.jp", "idle@x.jp", "unknown@x.jp"),
+    ) == {"unseated@x.jp": 10, "idle@x.jp": 0, "unknown@x.jp": None}

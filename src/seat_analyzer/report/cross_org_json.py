@@ -11,12 +11,16 @@ from ..cross_org import (
     Group,
     GroupLines,
     GroupPrs,
+    GroupRequests,
+    MonthValue,
     Organization,
     OrganizationMonth,
     Period,
     PeriodValue,
     PrDetails,
+    RequestDetails,
     Rules,
+    Trend,
 )
 from .document import _atomic_write
 
@@ -82,10 +86,16 @@ def _rules(rules: Rules) -> dict:
         "slow_without_one_ratio": _json_number(rules.slow_without_one_ratio),
         "commit_lookback_months": rules.commit_lookback_months,
         "large_commit_lines": rules.large_commit_lines,
+        "min_request_change": rules.min_request_change,
+        "step_ratio": _json_number(rules.step_ratio),
+        "holidays": rules.holidays,
+        "primary_products": rules.primary_products,
     }
 
 
-def _period_value(period: PeriodValue, details: PrDetails | None) -> dict:
+def _period_value(
+    period: PeriodValue, details: PrDetails | RequestDetails | None = None,
+) -> dict:
     result = {
         "months": period.months,
         "total": _json_number(period.total),
@@ -93,7 +103,7 @@ def _period_value(period: PeriodValue, details: PrDetails | None) -> dict:
         "mean": _json_number(period.mean),
         "reason": period.reason,
     }
-    if details is not None:
+    if isinstance(details, PrDetails):
         result["details"] = {
             "hours_median": _json_number(details.hours_median),
             "hours_p90": _json_number(details.hours_p90),
@@ -106,7 +116,44 @@ def _period_value(period: PeriodValue, details: PrDetails | None) -> dict:
             },
             "reason": details.reason,
         }
+    elif isinstance(details, RequestDetails):
+        per_request = details.lines_per_request
+        result["details"] = {
+            "top_requests": _json_number(details.top_requests),
+            "top_share": _json_number(details.top_share),
+            "reason": details.reason,
+            "lines_per_request": {
+                "months": per_request.months,
+                "lines": per_request.lines,
+                "requests": _json_number(per_request.requests),
+                "value": _json_number(per_request.value),
+                "reason": per_request.reason,
+            },
+        }
     return result
+
+
+def _month_values(months: tuple[MonthValue, ...]) -> list[dict]:
+    return [
+        {
+            "month": month.month,
+            "total": _json_number(month.total),
+            "median": _json_number(month.median),
+            "mean": _json_number(month.mean),
+            "adjusted_ratio": _json_number(month.adjusted_ratio),
+            "reason": month.reason,
+        }
+        for month in months
+    ]
+
+
+def _trend(trend: Trend) -> dict:
+    return {
+        "base_months": trend.base_months,
+        "adjusted_base": _json_number(trend.adjusted_base),
+        "step_month": trend.step_month,
+        "reason": trend.reason,
+    }
 
 
 def _metric(
@@ -129,15 +176,8 @@ def _metric(
             "changed_months": change.changed_months,
             "untestable": change.untestable,
         } if change is not None else None,
-        "months": [
-            {
-                "month": month.month,
-                "total": _json_number(month.total),
-                "median": _json_number(month.median),
-                "reason": month.reason,
-            }
-            for month in metric.months
-        ],
+        "months": _month_values(metric.months),
+        "trend": _trend(metric.trend),
     }
 
 
@@ -152,6 +192,25 @@ def _prs(prs: GroupPrs) -> dict:
     return result
 
 
+def _requests(requests: GroupRequests) -> dict:
+    increased = requests.increased_people
+    return {
+        "periods": {
+            "first_use": _period_value(requests.first_use, requests.first_use_details),
+            "previous": _period_value(requests.previous, requests.previous_details),
+            "recent": _period_value(requests.recent, requests.recent_details),
+        },
+        "months": _month_values(requests.months),
+        "trend": _trend(requests.trend),
+        "used_every_recent_month": requests.used_every_recent_month,
+        "increased_people": {
+            "prs_increased": increased.prs_increased,
+            "prs_small": increased.prs_small,
+            "prs_decreased": increased.prs_decreased,
+        } if increased is not None else None,
+    }
+
+
 def _group(group: Group) -> dict:
     return {
         "ref": group.ref,
@@ -163,6 +222,9 @@ def _group(group: Group) -> dict:
         "prs": _prs(group.prs) if group.prs is not None else None,
         "lines": _metric(group.lines) if group.lines is not None else None,
         "prs_and_lines_increased": group.prs_and_lines_increased,
+        "primary_requests": (
+            _requests(group.primary_requests) if group.primary_requests is not None else None
+        ),
     }
 
 
@@ -171,6 +233,13 @@ def write_cross_org_data(data: CrossOrgData, path: Path) -> None:
     payload = {
         "month": data.month,
         "rules": _rules(data.rules),
+        "calendar": {
+            "months": [
+                {"month": month.month, "business_days": month.business_days}
+                for month in data.calendar.months
+            ],
+            "provisional_years": data.calendar.provisional_years,
+        },
         "organizations": [_organization(org) for org in data.organizations],
         "groups": [_group(group) for group in data.groups],
         "issues": [

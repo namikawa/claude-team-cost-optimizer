@@ -1123,7 +1123,7 @@ def _run_cross_org(args: argparse.Namespace) -> int:
     if data.organizations:
         names = "・".join(org.name for org in data.organizations)
         print(f"対象: {len(data.organizations)} 組織（{names}）")
-    if data.issues:
+    if data.issues or data.calendar.provisional_years:
         failures = {(item.organization, item.month): item.message for item in built.failures}
         print("\n--- 注意 ---")
         for issue in data.issues:
@@ -1131,6 +1131,8 @@ def _run_cross_org(args: argparse.Namespace) -> int:
             if issue.reason is cross_org.Reason.ANALYSIS_FAILED:
                 line += f"（{failures[issue.organization, issue.month]}）"
             print(f"  ! {line}")
+        if data.calendar.provisional_years:
+            print(f"  ! {report.provisional_calendar_text(data.calendar)}")
     if not data.organizations:
         raise ValueError(f"{month} の支出レポートが1か月分そろった組織がありません")
 

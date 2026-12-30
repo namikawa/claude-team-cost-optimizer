@@ -611,6 +611,20 @@ def _feature_sum(
     return total
 
 
+def primary_requests(
+    result: OrgAnalysisResult, emails: Iterable[str],
+) -> dict[str, float | None]:
+    """1か月の主製品の回数を、指定した email ごとに全スペースで合計する。
+
+    各月の席に関係なく同じ人を比べるため、在席の有無は問わない。明細に行が無い人は0、
+    回数が確定できない人は None として、観測できた0と区別する。
+    """
+    if not isinstance(result, OrgAnalysisResult):
+        raise TypeError(f"result には OrgAnalysisResult が必要です: {type(result).__name__}")
+    workspaces = list(result.workspaces.values())
+    return {email: _feature_sum(workspaces, email, "code_requests") for email in emails}
+
+
 def _loc_sum(workspaces: list[AnalysisResult], email: str) -> int | None:
     """各 workspace の users の loc_with_cc の和（列を持つ workspace が無ければ None）。
 

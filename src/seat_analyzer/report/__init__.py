@@ -34,7 +34,7 @@ from .adoption_csv import (
 )
 from .adoption_html import write_adoption_report
 from .cross_org_json import write_cross_org_data
-from .cross_org_text import cross_org_issue_text
+from .cross_org_text import cross_org_issue_text, provisional_calendar_text
 from .csv_out import write_csv
 from .details import write_details
 from .document import WriteResult, discussion_body, document_body, write_discussion
@@ -85,6 +85,7 @@ __all__ = [  # noqa: RUF022
     "write_adoption_report",
     "write_cross_org_data",
     "cross_org_issue_text",
+    "provisional_calendar_text",
     "write_org_summary",
     "write_discussion",
     "WriteResult",

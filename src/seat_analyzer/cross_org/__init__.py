@@ -26,14 +26,24 @@ from .pr_details import (
     slower_tail as slower_tail,
     summarize_prs as summarize_prs,
 )
+from .trend import (
+    build_calendar as build_calendar,
+    business_days as business_days,
+    measure_trend as measure_trend,
+)
 from .values import (
     AnalysisFailure as AnalysisFailure,
+    BusinessCalendar as BusinessCalendar,
+    BusinessMonth as BusinessMonth,
     CrossOrgBuild as CrossOrgBuild,
     CrossOrgData as CrossOrgData,
     Group as Group,
     GroupLines as GroupLines,
     GroupPrs as GroupPrs,
+    GroupRequests as GroupRequests,
+    IncreasedPeople as IncreasedPeople,
     Issue as Issue,
+    LinesPerRequest as LinesPerRequest,
     Material as Material,
     MissingMaterial as MissingMaterial,
     MonthValue as MonthValue,
@@ -45,6 +55,8 @@ from .values import (
     PrDetails as PrDetails,
     Reason as Reason,
     RepositoryGrowth as RepositoryGrowth,
+    RequestDetails as RequestDetails,
     Rules as Rules,
     SlowerTail as SlowerTail,
+    Trend as Trend,
 )

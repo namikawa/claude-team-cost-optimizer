@@ -10,6 +10,7 @@ from .. import analyze, calendar_months, github_collect, ingest, month_materials
 from ..data_quality import MonthCoverage, month_coverage
 from . import groups
 from .periods import compare_periods, usage_start
+from .trend import build_calendar
 from .values import (
     _ALL_VALUES,
     _COMPARISON_VALUES,
@@ -189,7 +190,10 @@ def _build_organization(
     if github_org is not None:
         members = github_collect.load_github_members(org_input, cfg, month)
         if groups.comparison_period_reason(periods) is None:
-            first = min(periods.early.months[:1] + periods.previous.months[:1])
+            first = min(
+                periods.early.months[:1] + periods.first_use.months[:1]
+                + periods.previous.months[:1]
+            )
             months = calendar_months.month_range(first, month)
             github = groups.load_github_months(org_input, result, cfg, github_org, members, months)
             compared_months = set(periods.early.months) | set(periods.recent.months)
@@ -205,18 +209,35 @@ def _build_organization(
                 replace(issue, affects=(*issue.affects, *_COMPARISON_VALUES))
                 if issue.month in periods.recent.months else issue for issue in unavailable
             ]
-    issues.extend(unavailable)
     org_groups = groups.build_groups(
         organization, analyzed, materials.months[-1], rules, members, github,
     )
-    if any(group.reason is None for group in org_groups):
+    request_series = [
+        group.primary_requests.months for group in org_groups if group.primary_requests is not None
+    ]
+    request_months = {value.month for series in request_series for value in series}
+    issues.extend(
+        replace(issue, affects=(*issue.affects, "primary_requests"))
+        if issue.month in request_months and "primary_requests" not in issue.affects else issue
+        for issue in unavailable
+    )
+    unknown_months = {
+        value.month for series in request_series for value in series
+        if value.reason is Reason.UNKNOWN_REQUESTS
+    }
+    issues.extend(
+        Issue(current, org, None, Material.SPEND, ("primary_requests",), Reason.UNKNOWN_REQUESTS)
+        for current in sorted(unknown_months)
+    )
+    if request_series:
         issues.extend(_line_issues(org, month, github))
     return organization, org_groups
 
 
 def build(orgs: Iterable[tuple[str, Path]], month: str, cfg: dict) -> CrossOrgBuild:
-    """全組織の席と利用、集まりの PR とマージした行を集計し、注意と失敗理由を返す。
+    """全組織の席と利用、集まりの PR・行・主製品の回数と伸びを集計する。
 
+    営業日の表は比べられる組織の補正に使う範囲を持つ。注意と失敗理由を別々に返し、
     対象月の分析が止まる入力の欠けや不整合は、組織名を添えて呼び出し側へ伝える。
     """
     rules = Rules.from_config(cfg)
@@ -241,5 +262,14 @@ def build(orgs: Iterable[tuple[str, Path]], month: str, cfg: dict) -> CrossOrgBu
         issue.workspace is not None, issue.workspace or "", issue.reason.value,
     ))
     group_values.sort(key=lambda group: group.ref)
-    data = CrossOrgData(month, rules, tuple(organizations), tuple(group_values), tuple(issues))
+    comparable = {group.organization for group in group_values if group.reason is None}
+    starts = [
+        min(org.periods.early.months[0], org.usage_start or month)
+        for org in organizations if org.name in comparable
+    ]
+    months = calendar_months.month_range(min(starts), month) if starts else ()
+    calendar = build_calendar(months, rules.holidays)
+    data = CrossOrgData(
+        month, rules, calendar, tuple(organizations), tuple(group_values), tuple(issues),
+    )
     return CrossOrgBuild(data, tuple(failures))
