@@ -39,7 +39,7 @@ from ..adoption import (
 from ..calendar_months import previous_month
 from .adoption_csv import _cells, _team_cells
 from .csv_out import normalize_cell_newlines
-from .html import _HTML_ENV, _asset
+from .html import _HTML_ENV, _asset, _join_lines
 from .minify import strip_css_comments
 
 # 1つの CSV の行（列名 → セルの字句）
@@ -1120,18 +1120,6 @@ def _report_view(people: Iterable[PersonMonth], teams: Iterable[GroupMonth], org
 
 # 埋め込む CSS（コメントを落としてから。実体ファイル側の説明は出力に持ち込まない）
 _ADOPTION_CSS = strip_css_comments(_asset("adoption-report.css"))
-
-
-def _join_lines(source: str) -> str:
-    """テンプレートの各行の前後の空白を落として、改行なしでつなぐ。
-
-    テンプレートは読みやすさのため1要素1行で書くが、行の間の改行とインデントを出力に
-    持ち込むと、隣り合う要素の文字の間に空白が入る。行の中の空白は変えない（テンプレートは
-    タグや文の途中で改行しない）。入力由来の値には掛からない（描画の前のソースに掛ける）。
-    """
-    return "".join(line.strip() for line in source.splitlines())
-
-
 _ADOPTION_TEMPLATE = _HTML_ENV.from_string(_join_lines(_asset("adoption-report.html.j2")))
 
 

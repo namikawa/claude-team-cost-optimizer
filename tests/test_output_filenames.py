@@ -415,8 +415,11 @@ def test_org_name_goes_into_the_filename_verbatim(make_input, tmp_path):
     assert (output_dir / "org.x_1" / "2026-06" / "report-202606-org.x_1.md").is_file()
 
 
-def test_cross_org_data_uses_one_name_per_month(tmp_path):
-    """全組織の数値は組織名を付けず summary 直下に置く。"""
-    artifact = report.CROSS_ORG_DATA
-    assert artifact.name("2025-09") == "cross-org-data-202509.json"
-    assert artifact.path(tmp_path, "2025-09") == tmp_path / "summary/cross-org-data-202509.json"
+@pytest.mark.parametrize(("artifact", "filename"), [
+    (report.CROSS_ORG_HTML, "cross-org-202509.html"),
+    (report.CROSS_ORG_DATA, "cross-org-data-202509.json"),
+])
+def test_cross_org_artifacts_use_one_name_per_month(tmp_path, artifact, filename):
+    """全組織の画面と数値は組織名を付けず summary 直下に置く。"""
+    assert artifact.name("2025-09") == filename
+    assert artifact.path(tmp_path, "2025-09") == tmp_path / "summary" / filename

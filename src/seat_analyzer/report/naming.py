@@ -111,5 +111,6 @@ ADOPTION_REPORT = Artifact("adoption-report", ".html")
 # 速報モードの成果物
 PREVIEW = Artifact("preview", ".md")
 PREVIEW_DASHBOARD = Artifact("preview-dashboard", ".html")
-# 組織をまたいだ分析の数値
+# 組織をまたいだ分析の画面と数値
+CROSS_ORG_HTML = MonthArtifact("cross-org", ".html")
 CROSS_ORG_DATA = MonthArtifact("cross-org-data", ".json")

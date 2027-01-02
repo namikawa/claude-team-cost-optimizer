@@ -530,6 +530,16 @@ def _asset(name: str) -> str:
     return (_TEMPLATES_DIR / name).read_text(encoding="utf-8")
 
 
+def _join_lines(source: str) -> str:
+    """テンプレートの各行の前後の空白を落として、改行なしでつなぐ。
+
+    テンプレートは読みやすさのため1要素1行で書くが、行の間の改行とインデントを出力に
+    持ち込むと、隣り合う要素の文字の間に空白が入る。行の中の空白は変えない（テンプレートは
+    タグや文の途中で改行しない）。入力由来の値には掛からない（描画の前のソースに掛ける）。
+    """
+    return "".join(line.strip() for line in source.splitlines())
+
+
 # dashboard.html / preview-dashboard.html で共有する CSS（二重メンテを避けるため定数化）。
 # 速報専用の追加スタイル（バナー等）は速報テンプレート側で足す。
 #

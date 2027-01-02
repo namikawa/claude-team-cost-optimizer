@@ -11,6 +11,7 @@ import yaml
 from seat_analyzer import adoption, analyze, calendar_months, cross_org, report
 from seat_analyzer.cli import main
 from seat_analyzer.cross_org import Issue, Material, OrganizationMonth, Period, Reason
+from seat_analyzer.report.cross_org_text import group_reason_text
 
 from .conftest import SPEND_HEADER, spend_row
 from .test_cli import GH_ORG
@@ -920,13 +921,16 @@ def test_cross_org_json_excludes_private_details(make_input, cfg, monkeypatch, t
     group, = result.data.groups
     assert group.table == "main"
     assert group.compared >= 3 and group.prs.recent.total > 0
-    path = tmp_path / "cross-org-data.json"
-    report.write_cross_org_data(result.data, path)
-    content = path.read_text(encoding="utf-8")
+    data_path, html_path = tmp_path / "cross-org-data.json", tmp_path / "cross-org.html"
+    report.write_cross_org_data(result.data, data_path)
+    report.write_cross_org_html(result.data, html_path)
     private_people = tuple(value for email, login in people for value in (email, login))
-    assert all(value not in content for value in (
-        _EMAIL, _EMAIL.split("@")[0], str(input_dir), problem, *private_people, "repo-a", GH_ORG,
-    ))
+    for path in (data_path, html_path):
+        content = path.read_text(encoding="utf-8")
+        assert "Nebula-AI" in content
+        assert all(value not in content for value in (
+            _EMAIL, _EMAIL.split("@")[0], str(input_dir), problem, *private_people, "repo-a", GH_ORG,
+        ))
 
 
 @pytest.mark.parametrize(("reason", "message"), [
@@ -1047,6 +1051,52 @@ def test_issue_text_for_unknown_primary_requests():
     assert report.cross_org_issue_text(issue) == (
         "org-a: 2025-09 は主製品の回数の決まらない人がいるため、"
         "チームの使う量の値を空欄にしました"
+    )
+
+
+@pytest.mark.parametrize(("months", "expected"), [
+    (("2025-03", "2025-04", "2025-05"), "2025-03〜2025-05"),
+    (("2025-03", "2025-04"), "2025-03・2025-04"),
+    (("2025-11", "2025-12", "2026-01"), "2025-11〜2026-01"),
+    (("2025-03", "2025-05", "2025-06", "2025-07", "2025-10", "2025-11"),
+     "2025-03・2025-05〜2025-07・2025-10・2025-11"),
+])
+@pytest.mark.parametrize("reason", [Reason.INCOMPLETE_LOOKBACK, Reason.TRUNCATED_COMMITS])
+def test_issue_text_groups_source_months(months, expected, reason):
+    """該当月が3か月以上続く場合だけ、注意に範囲で記す。"""
+    issue = Issue("2026-02", "org-a", None, Material.GITHUB, ("lines",), reason,
+                  source_months=months)
+    text = report.cross_org_issue_text(issue)
+    if reason is Reason.TRUNCATED_COMMITS:
+        assert text.startswith(f"org-a: {expected} のマージした行は、")
+    else:
+        assert text.startswith(f"org-a: 2026-02 のマージした行は、{expected} の GitHub")
+
+
+@pytest.mark.parametrize(("reason", "minimum", "expected"), [
+    (Reason.GITHUB_NOT_CONFIGURED, 3, "GitHub の設定がない"),
+    (Reason.NO_ROLE_OR_GITHUB_ID, 3, "職種か GitHub ID の記入がない"),
+    (Reason.EARLY_NOT_SET, 3, "早い時期の指定がない"),
+    (Reason.EARLY_OVERLAPS_RECENT, 3, "早い時期と直近が重なる"),
+    (Reason.MISSING_MATERIAL, 3, "材料が足りない"),
+    (Reason.TOO_FEW_PEOPLE, 3, "比べられる人が3人未満"),
+    (Reason.TOO_FEW_PEOPLE, 4, "比べられる人が4人未満"),
+])
+def test_group_reason_text_uses_design_terms(reason, minimum, expected):
+    """比べられない理由と設定に応じた人数を短い言葉で示す。"""
+    assert group_reason_text(reason, minimum) == expected
+
+
+def test_group_reason_text_groups_missing_materials():
+    """同じ月に複数の材料が足りない場合も、材料の初出順に月をまとめる。"""
+    missing = tuple(cross_org.MissingMaterial(month, material) for month, material in (
+        ("2025-07", Material.SPEND), ("2025-07", Material.GITHUB),
+        ("2025-08", Material.GITHUB), ("2025-09", Material.GITHUB),
+        ("2025-09", Material.ANALYSIS),
+    ))
+    assert group_reason_text(Reason.MISSING_MATERIAL, 3, missing) == (
+        "材料が足りない（2025-07 の支出レポート、2025-07〜2025-09 の GitHub のキャッシュ、"
+        "2025-09 の分析結果）"
     )
 
 

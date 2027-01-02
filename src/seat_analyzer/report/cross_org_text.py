@@ -2,7 +2,24 @@
 
 from __future__ import annotations
 
-from ..cross_org import BusinessCalendar, Issue, Reason
+from collections.abc import Sequence
+
+from ..cross_org import BusinessCalendar, Issue, Material, MissingMaterial, Reason
+from .cross_org_format import month_runs
+
+_GROUP_TEXT = {
+    Reason.GITHUB_NOT_CONFIGURED: "GitHub の設定がない",
+    Reason.NO_ROLE_OR_GITHUB_ID: "職種か GitHub ID の記入がない",
+    Reason.EARLY_NOT_SET: "早い時期の指定がない",
+    Reason.EARLY_OVERLAPS_RECENT: "早い時期と直近が重なる",
+    Reason.MISSING_MATERIAL: "材料が足りない",
+}
+
+_MATERIAL_TEXT = {
+    Material.SPEND: "の支出レポート",
+    Material.ANALYSIS: "の分析結果",
+    Material.GITHUB: "の GitHub のキャッシュ",
+}
 
 _SPEND_TEXT = {
     Reason.NO_SPEND: "支出レポートが無い",
@@ -20,6 +37,14 @@ _LINES_BLANK_TEXT = {
     Reason.NO_COMMITS: "の GitHub のキャッシュがコミットを持たない",
     Reason.NO_PREVIOUS_MONTH: "の直前の月の GitHub のキャッシュが無いかコミットを持たない",
 }
+
+
+def _month_list(months: Sequence[str]) -> str:
+    """年月を並べ、3か月以上続く並びだけ両端を「〜」でつなぐ。"""
+    return "・".join(
+        f"{run[0]}〜{run[-1]}" if len(run) >= 3 else "・".join(run)
+        for run in month_runs(months)
+    )
 
 
 def cross_org_issue_text(issue: Issue) -> str:
@@ -63,13 +88,13 @@ def cross_org_issue_text(issue: Issue) -> str:
     elif reason in _LINES_BLANK_TEXT:
         detail = f" {_LINES_BLANK_TEXT[reason]}ため、この月のマージした行の値を空欄にしました"
     elif reason is Reason.INCOMPLETE_LOOKBACK:
-        sources = "・".join(issue.source_months)
+        sources = _month_list(issue.source_months)
         detail = (
             f" のマージした行は、{sources} の GitHub のキャッシュがそろっていないため、"
             "前の月までに数えた行との重複を除き切れていないことがあります"
         )
     elif reason is Reason.TRUNCATED_COMMITS:
-        sources = "・".join(issue.source_months)
+        sources = _month_list(issue.source_months)
         return (
             f"{target}: {sources} のマージした行は、コミットが250件を超える PR があるため、"
             "保存した250件までのコミットで数えました"
@@ -82,6 +107,26 @@ def cross_org_issue_text(issue: Issue) -> str:
     else:
         raise ValueError(f"{reason} は注意に使う理由ではありません")
     return f"{target}: {issue.month}{detail}"
+
+
+def group_reason_text(
+    reason: Reason, min_people: int, missing: Sequence[MissingMaterial] = (),
+) -> str:
+    """集まりを比べられない理由を示し、材料不足には月と材料を添える。"""
+    if reason is Reason.TOO_FEW_PEOPLE:
+        return f"比べられる人が{min_people}人未満"
+    label = _GROUP_TEXT[reason]
+    if reason is not Reason.MISSING_MATERIAL or not missing:
+        return label
+
+    by_material: dict[Material, list[str]] = {}
+    for item in missing:
+        by_material.setdefault(item.material, []).append(item.month)
+    details = "、".join(
+        f"{_month_list(sorted(months))} {_MATERIAL_TEXT[material]}"
+        for material, months in by_material.items()
+    )
+    return f"{label}（{details}）"
 
 
 def provisional_calendar_text(calendar: BusinessCalendar) -> str:

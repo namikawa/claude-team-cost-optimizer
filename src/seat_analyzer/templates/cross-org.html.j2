@@ -1,0 +1,121 @@
+{#
+  cross-org（組織をまたいだ分析）の画面のテンプレート。値と座標は report/cross_org_html.py が作り、タグはここだけが書く。
+  各行の前後の空白と行の間の改行は、読み込むときに落としてつなぐ。タグや文の途中で改行しない。
+#}
+{% macro mark(kind) %}<svg class="mark" viewBox="0 0 13 13" aria-hidden="true">{% if kind == "up" %}<path class="up" d="M6.5 1.5L12 11.5L1 11.5Z"/>{% elif kind == "flat" %}<rect class="flat" x="1" y="5" width="11" height="3.4" rx="1"/>{% else %}<path class="down" d="M6.5 11L11.5 2L1.5 2Z"/>{% endif %}</svg>{% endmacro %}
+{% macro series(kind, s, size) %}
+<g class="{{ kind }}">
+{% for points in s.segments %}<polyline points="{{ points }}"/>{% endfor %}
+{% for p in s.points %}{% if size or p.alone %}<circle class="dot" cx="{{ p.x }}" cy="{{ p.y }}" r="{{ size or 2 }}"/>{% endif %}{% endfor %}
+{% for p in s.outside %}<path class="edge" transform="translate({{ p.x }} {{ p.y }})" d="M0 -4L4 0L0 4L-4 0Z"/>{% endfor %}
+{% for p in s.points + s.outside %}{% if p.tip %}<circle class="hit" cx="{{ p.x }}" cy="{{ p.y }}" r="10"><title>{{ p.tip }}</title></circle>{% endif %}{% endfor %}
+</g>
+{% endmacro %}
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>組織をまたいだ活用の分析 {{ v.month }}</title>
+<style>{{ css|safe }}</style>
+</head>
+<body>
+<main>
+<h1>組織をまたいだ活用の分析 — {{ v.month }}</h1>
+<p>うまくいっているチームのやり方をほかへ広げ、伸び悩んでいる所を支えるために、どこへ何を聞きに行くかを決める資料です。同じ人たちの数字が、月ごとにどう変わったかを追っています。PR や回数の多さは仕事の価値を表さないので、順位や評価には使いません。</p>
+<nav><a href="#teams">チームごとの月の動き</a><a href="#guide">読み方</a></nav>
+{% if v.notes %}
+<div class="card notes"><h2>材料の注意</h2><ul>{% for note in v.notes %}<li>{{ note }}</li>{% endfor %}</ul></div>
+{% endif %}
+
+<h2 id="teams">チームごとの月の動き</h2>
+{% if v.has_teams %}
+<p class="wide">上の段は、早い時期の何倍になったか（営業日数をそろえた、月の中央値）、下の段は、使う量の月の回数です。どのチームも同じ目盛りなので、チームの間でも見比べられます。▼は、早い時期（使う量は、使い始めの3か月）の{{ v.rules.step }}倍を超え、そのまま対象月まで続いている最初の月です。</p>
+<p class="wide">並べ方: PR の判定が確か → 遅い PR が延びていない → 行の判定が確か → PR の▼の早い順（「人によって分かれている」だけは、その前に比べる人数の多い順）</p>
+<div class="card">
+<ul class="key">
+<li><svg class="long" viewBox="0 0 24 12" aria-hidden="true"><polyline class="pr" points="1,6 23,6"/></svg>PR</li>
+<li><svg class="long" viewBox="0 0 24 12" aria-hidden="true"><polyline class="line" points="1,6 23,6"/></svg>マージした行</li>
+<li><svg class="long" viewBox="0 0 24 12" aria-hidden="true"><polyline class="use" points="1,6 23,6"/></svg>使う量の中央値（{{ v.rules.products }} の回数）</li>
+<li><svg class="long" viewBox="0 0 24 12" aria-hidden="true"><polyline class="mean" points="1,6 23,6"/></svg>使う量の平均</li>
+<li><svg class="mark" viewBox="0 0 13 13" aria-hidden="true"><path class="step pr" d="M1.5 2.5L11.5 2.5L6.5 10.5Z"/></svg><svg class="mark" viewBox="0 0 13 13" aria-hidden="true"><path class="step use" d="M1.5 2.5L11.5 2.5L6.5 10.5Z"/></svg>伸びが続き始めた月（使う量の線は回数のまま、▼は営業日をそろえて決める）</li>
+<li><svg class="mark line" viewBox="0 0 13 13" aria-hidden="true"><path class="edge" transform="translate(6.5 6.5)" d="M0 -4L4 0L0 4L-4 0Z"/></svg>目盛りの外（端に寄せています）</li>
+<li><span class="swatch"></span>早い時期・前の3か月・直近の3か月</li>
+<li>{{ mark("up") }}増えた人</li><li>{{ mark("flat") }}小幅の人</li><li>{{ mark("down") }}減った人</li>
+</ul>
+<div class="scroll">
+<table class="teams">
+<thead>
+<tr>
+<th scope="col">チーム</th>
+<th scope="col" class="chart"><svg class="plot" width="{{ v.chart.width }}" height="30" viewBox="0 0 {{ v.chart.width }} 30" role="img" aria-label="月">{% for h in v.chart.heads %}{% if h.year %}<text x="{{ h.x }}" y="11" text-anchor="middle">{{ h.year }}</text>{% endif %}<text x="{{ h.x }}" y="25" text-anchor="middle">{{ h.label }}</text>{% endfor %}</svg></th>
+<th scope="col">早い時期 → 前の3か月 → 直近の3か月<span class="sub">PR・行・使う量は、1人ずつの月平均の真ん中の値</span></th>
+<th scope="col">比べる人の増減</th>
+</tr>
+</thead>
+{% for section in v.sections %}
+<tbody>
+<tr class="group"><th scope="rowgroup" colspan="4">{{ section.title }}<span class="sub">{{ section.note }}</span></th></tr>
+{% if not section.rows %}<tr><td class="empty" colspan="4">該当するチームはありません</td></tr>{% endif %}
+{% for row in section.rows %}
+<tr>
+<th scope="row" class="name">{{ row.name }}<span class="sub">{{ row.org }}・{{ row.scope }}</span><span class="sub">{{ row.people }}</span><span class="sub">{% for p in row.periods %}<span class="period">{{ p }}{% if not loop.last %} →{% endif %}</span> {% endfor %}</span></th>
+<td class="chart">
+{% set c = row.chart %}
+<svg class="plot" width="{{ v.chart.width }}" height="{{ v.chart.height }}" viewBox="0 0 {{ v.chart.width }} {{ v.chart.height }}" role="img" aria-label="{{ c.label }}">
+{% for b in c.bands %}<rect class="band" x="{{ b.x }}" y="2" width="{{ b.width }}" height="{{ v.chart.height - 4 }}"/>{% endfor %}
+{% for t in v.chart.ticks %}<line class="{{ 'one' if t.one else 'grid' }}" x1="{{ v.chart.x1 }}" x2="{{ v.chart.x2 }}" y1="{{ t.y }}" y2="{{ t.y }}"/>{% if t.text %}<text x="{{ v.chart.x1 - 4 }}" y="{{ t.y }}" dy="4" text-anchor="end">{{ t.text }}</text>{% endif %}{% endfor %}
+{% if c.blank %}<text x="{{ v.chart.x1 + 4 }}" y="{{ v.chart.middle }}">{{ c.blank }}</text>{% endif %}
+{{ series("line", c.series.line, 0) }}
+{{ series("pr", c.series.pr, 3.2) }}
+{{ series("mean", c.series.mean, 0) }}
+{{ series("use", c.series.use, 2.8) }}
+{% for s in c.steps %}<path class="step {{ s.cls }}" transform="translate({{ s.x }} {{ s.y }})" d="M-5 -8L5 -8L0 0Z"/>{% endfor %}
+{% for e in c.ends %}<text class="{{ e.cls }}" x="{{ e.x }}" y="{{ e.y }}">{{ e.text }}</text>{% endfor %}
+</svg>
+</td>
+<td>
+<table class="numbers"><tbody>
+{% for n in row.numbers %}<tr><th scope="row">{{ n.name }}{% if n.note %}<span class="note">（{{ n.note }}）</span>{% endif %}</th><td class="main">{{ n.main }}</td><td class="side">{{ n.side }}</td></tr>{% endfor %}
+</tbody></table>
+</td>
+<td class="judge">
+<div class="people" role="img" aria-label="PR が増えた人 {{ row.marks.up }}・小幅の人 {{ row.marks.flat }}・減った人 {{ row.marks.down }}">{% for _ in range(row.marks.up) %}{{ mark("up") }}{% endfor %}{% for _ in range(row.marks.flat) %}{{ mark("flat") }}{% endfor %}{% for _ in range(row.marks.down) %}{{ mark("down") }}{% endfor %}</div>
+{% for c in row.counts %}<div><span class="part">{{ c.people }}</span><span class="part">{{ c.certainty }}</span></div>{% endfor %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+{% endfor %}
+</table>
+</div>
+</div>
+{% else %}
+<p>比べられるチームがありません。</p>
+{% endif %}
+{% if v.absent %}
+<div class="card notes"><h3>ここに載せていない集まり</h3><ul>{% for text in v.absent %}<li>{{ text }}</li>{% endfor %}</ul></div>
+{% endif %}
+
+<h2 id="guide">読み方</h2>
+<div class="card guide">
+<ul>
+<li>比べる人: 対象月の職種が{{ v.rules.roles }}で、GitHub ID があり、直近の3か月とも席があり、早い時期の最初の2か月にマージされた自分の PR が{{ v.rules.min_early_prs }}件以上ある人です。3つの期間とも同じ人で比べるので、この条件に合わない人（早い時期の後に入社した人など）の変化は入りません。</li>
+<li>所属: 対象月のものです。異動した人の昔の数字は、いまの所属に入ります。兼務の人は、それぞれの所属に入れます。{{ v.rules.min_people }}人未満の集まりは載せません。</li>
+<li>期間: 早い時期は組織ごとに決めた固定の期間、直近は対象月までの3か月、前はその前の3か月です。前の3か月と図の使う量の線は、使い始めの月（使う量の記録が始まった月。本格導入の月の指定があれば、遅いほう）より前を除きます。直近の3か月は除きません。</li>
+<li>数字: 1人ずつ月平均を出して並べたときの、真ん中の値（中央値）と平均です。真ん中の人は、期間ごとに変わることがあります。「—」は値がないことを示し、図では線を切ります。</li>
+<li>使う量: {{ v.rules.products }} の、1人ずつの回数です。1つ目の値は、早い時期ではなく、使い始めの月からの3か月です。それが前の3か月より早くなければ「—」にします。</li>
+<li>図: 上の段は、月ごとの値を営業日数で割って20日分にそろえ、早い時期の月平均の真ん中の値を1倍としています。下の段は、そろえる前の回数です。▼を付けるのは、PR は早い時期の翌月から、使う量は使い始めの翌月からです。</li>
+<li>増えた・減った: 早い時期から直近への月平均の差が、早い時期の{{ v.rules.rate }}以上で、かつ PR は{{ v.rules.prs }}件、行は{{ v.rules.lines }}行以上の人です。</li>
+<li>かっこの中の言葉: 増えた人（減った人）が半分を超えるかどうかが、1人を外しても、ひと月を外しても、増減の目安を{{ v.rules.checks[0] }}や{{ v.rules.checks[1] }}に変えても同じなら「確か」です。違うときは何で変わるかを、試せないときは何で試せないかを書いています。</li>
+<li>同じ所での伸び: 早い時期に、このチームの比べる人が PR を出していたリポジトリだけで数えた、月あたりの PR の倍率です。名前を変えたり作り直したりしたリポジトリは、新しいリポジトリに数えます。新しいリポジトリの割合は、PR 全体が増えたチームだけに書きます。もとからのリポジトリの PR が減っていると、100%を超えます。</li>
+<li>マージまで: PR を作ってからマージするまでの時間（下書きの間を含む）の真ん中の値です。遅い1割の境目は、時間のかかったほうから数えて、およそ1割の所の値です。「1件の大きさ」は、1つの PR で足した行の真ん中の値です。</li>
+<li>並べ方の「遅い PR が延びていない」: 直近の遅い1割の境目が、早い時期の{{ v.rules.slow }}倍以上で、どの1人を外しても{{ v.rules.slow_without_one }}倍以上のチームを、延びたとします。どちらかの期間の PR が{{ v.rules.slow_prs }}件に満たないなどで決められないチームは、延びていないチームと同じ所に並べます。</li>
+<li>マージした行: 1つのコミットで{{ v.rules.large }}行を超えて足した変更を除いた、追加行です。</li>
+<li>最も使う1人: 期間の回数のうち、いちばん使った1人の割合です（前の3か月 → 直近の3か月）。人数が少ないほど大きくなります。回数1回あたりの行は、使う量と同じ3つの期間の値です。使った分がこの GitHub に出ているかの目印で、効率の順位ではありません。</li>
+<li>気をつけること: 早い時期に PR があった人に限って比べるので、もとの件数が少ないチームは減ったように見えやすくなります。人数の少ないチームは、1人の動きで大きく変わります。マージされた PR だけを数えるので、Claude を使った PR かどうかや、仕事の価値や品質は分かりません。</li>
+</ul>
+</div>
+</main>
+</body>
+</html>

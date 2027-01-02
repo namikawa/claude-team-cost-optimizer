@@ -1,0 +1,41 @@
+/* cross-org（組織をまたいだ分析）の画面のスタイル。色は :root の変数で持ち、暗い配色は閲覧する環境の設定に従う。
+   埋め込む前にコメントを落とすので、ここの説明は出力に出ない。 */
+:root{color-scheme:light;--page:#f9f9f7;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;
+--grid:#e1e0d9;--border:rgba(11,11,11,.10);--pr:#257de0;--use:#f47230;--lines:#8f8d84;--band:rgba(11,11,11,.035)}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0d0d0d;--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;
+--grid:#2c2c2a;--border:rgba(255,255,255,.10);--pr:#338ced;--use:#e76624;--lines:#8d8b82;--band:rgba(255,255,255,.045)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1600px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:36px 0 4px}h3{font-size:14px;margin:0}
+p{margin:4px 0;color:var(--ink2);max-width:76em}p.wide{max-width:none}a{color:inherit}
+nav{font-size:13px;color:var(--ink2);margin:8px 0 0}nav a{margin-right:14px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-top:12px}
+.notes h2,.notes h3{font-size:14px;margin:0}.notes ul,.guide ul{margin:4px 0 0;padding-left:1.3em;color:var(--ink2);font-size:13px}
+.guide li{margin:4px 0;max-width:80em}li{overflow-wrap:anywhere}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:12.5px;color:var(--ink2);margin:0 0 6px;padding:0;list-style:none}
+.key svg{display:inline-block;height:12px;vertical-align:-2px;margin-right:5px}.key svg.long{width:24px}.key svg.mark{width:12px}
+.key .swatch{display:inline-block;width:16px;height:12px;background:var(--band);border:1px solid var(--grid);vertical-align:-2px;margin-right:5px}
+/* 月の軸と各行を同じ枠に入れ、狭い画面では一緒に横へ送る */
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums}
+.teams{width:100%;font-size:13px}.teams>thead th{font-weight:500;color:var(--ink2);text-align:left;vertical-align:bottom;padding:2px 8px 4px}
+.teams>tbody>tr>td,.teams>tbody>tr>th{padding:10px 8px;border-top:1px solid var(--grid);vertical-align:middle;text-align:left}
+.teams>tbody>tr.group>th{border-top:0;font-size:14px;padding:18px 8px 6px}.teams .sub{display:block;font-weight:400;font-size:12px;color:var(--ink2)}
+.teams>tbody>tr.group .sub{display:inline;margin-left:8px}.teams>tbody>tr>td.empty{color:var(--ink2);font-size:12.5px}
+.teams th.name{min-width:9.5em;max-width:12em;overflow-wrap:anywhere;font-size:14px}.period{display:inline-block;white-space:nowrap}.part{display:inline-block}.teams>thead th.chart,.teams>tbody>tr>td.chart{padding:4px 0}
+svg text{font:11px system-ui,-apple-system,"Segoe UI",sans-serif;fill:var(--ink2);font-variant-numeric:tabular-nums}
+.plot{display:block}.plot .band{fill:var(--band)}.plot .grid{stroke:var(--grid);stroke-width:1}.plot .one{stroke:var(--ink2);stroke-width:1.1;stroke-dasharray:5 4}
+polyline{fill:none;stroke-linejoin:round;stroke-linecap:round}
+.pr polyline,polyline.pr{stroke:var(--pr);stroke-width:2.4}.line polyline,polyline.line{stroke:var(--lines);stroke-width:1.4}
+.use polyline,polyline.use{stroke:var(--use);stroke-width:2}.mean polyline,polyline.mean{stroke:var(--use);stroke-width:1.3;stroke-dasharray:3 3}
+.dot{stroke:var(--surface);stroke-width:1.2}.pr .dot{fill:var(--pr)}.use .dot{fill:var(--use)}.line .dot{fill:var(--lines)}.mean .dot{fill:var(--use)}
+.edge{fill:var(--surface);stroke-width:1.5}.pr .edge{stroke:var(--pr)}.use .edge,.mean .edge{stroke:var(--use)}.line .edge{stroke:var(--lines)}
+.hit{fill:transparent}.step{stroke:none}.step.pr{fill:var(--pr)}.step.use{fill:var(--use)}
+svg text.v{fill:var(--ink);font-weight:600;font-size:12px}svg text.w{fill:var(--ink);font-size:11.5px}
+.numbers{font-size:12px;line-height:1.55}.numbers th{width:11.2em;min-width:11.2em;font-weight:400;color:var(--ink2);text-align:left;padding:1px 6px 1px 0;vertical-align:baseline}
+.numbers td{padding:1px 8px 1px 0;white-space:nowrap;vertical-align:baseline}.numbers td.main{color:var(--ink);min-width:14.2em}.numbers td.side{color:var(--ink2)}
+.numbers .note{display:inline-block;font-size:11px}
+.people{display:flex;flex-wrap:wrap;gap:3px}.people svg{width:12px;height:12px}
+.up{fill:var(--pr)}.flat{fill:var(--lines)}.down{fill:none;stroke:var(--ink);stroke-width:1.6}
+.teams td.judge{min-width:18em;font-size:12.5px;color:var(--ink2)}

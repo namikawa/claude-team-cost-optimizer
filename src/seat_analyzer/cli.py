@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.set_defaults(func=_run_analyze)
 
-    pcross = sub.add_parser("cross-org", help="組織をまたいだ分析の数値ファイルを生成")
+    pcross = sub.add_parser("cross-org", help="組織をまたいだ分析の画面と数値ファイルを生成")
     pcross.add_argument("--month", required=True, help="対象月 (YYYY-MM)")
     pcross.add_argument("--config", default=None, help=_CONFIG_HELP)
     _add_dir_options(pcross)
@@ -1108,7 +1108,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
 
 
 def _run_cross_org(args: argparse.Namespace) -> int:
-    """全組織の集計を終えてから数値ファイルを書き、集計に伴う注意を表示する。"""
+    """全組織を集計し、集計に伴う注意を表示してから画面と数値ファイルを書く。"""
     cfg = load_config(args.config)
     input_dir = _resolve_dir(args.input_dir, cfg, "input")
     output_dir = _resolve_dir(args.output_dir, cfg, "output")
@@ -1136,9 +1136,12 @@ def _run_cross_org(args: argparse.Namespace) -> int:
     if not data.organizations:
         raise ValueError(f"{month} の支出レポートが1か月分そろった組織がありません")
 
-    path = report.CROSS_ORG_DATA.path(output_dir, month)
-    report.write_cross_org_data(data, path)
-    print(f"\n--- 出力 ---\n  数値: {path}")
+    html_path = report.CROSS_ORG_HTML.path(output_dir, month)
+    data_path = report.CROSS_ORG_DATA.path(output_dir, month)
+    # 画面を先に書き、組み立てに失敗したときに数値ファイルだけが新しくなるのを防ぐ
+    report.write_cross_org_html(data, html_path)
+    report.write_cross_org_data(data, data_path)
+    print(f"\n--- 出力 ---\n  画面: {html_path}\n  数値: {data_path}")
     return 0
 
 

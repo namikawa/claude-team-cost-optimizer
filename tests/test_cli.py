@@ -47,6 +47,7 @@ from seat_analyzer.report import (
     ADOPTION_REPORT,
     ADOPTION_TEAMS,
     CROSS_ORG_DATA,
+    CROSS_ORG_HTML,
     DASHBOARD,
     DECISION_EVIDENCE,
     DETAILS,
@@ -7170,7 +7171,7 @@ def _cross_org_args(input_dir, output_dir):
 
 
 def test_cross_org_cli_writes_data_and_displays_issues(make_input, tmp_path, monkeypatch, capsys):
-    """正式分析の警告は出さず、注意に月と組織の合う失敗理由を添え、同じバイト列を書き直す。"""
+    """画面と数値を同じバイト列で書き、分析の例外は端末の注意だけに添える。"""
     month = "2026-06"
     row = spend_row("member@x.jp", 1.0)
     failures = {
@@ -7199,8 +7200,12 @@ def test_cross_org_cli_writes_data_and_displays_issues(make_input, tmp_path, mon
     output_dir = tmp_path / "reports"
     args = _cross_org_args(input_dir, output_dir)
     path = output_dir / "summary" / "cross-org-data-202606.json"
+    html_path = output_dir / "summary" / "cross-org-202606.html"
     assert main(args) == 0
     before = path.read_bytes()
+    html_before = html_path.read_bytes()
+    assert "を分析できないため" in html_before.decode("utf-8")
+    assert "合成のエラー" not in html_before.decode("utf-8")
     captured = capsys.readouterr()
     assert captured.err == ""
     blank = "この月の席と利用の値を空欄にしました"
@@ -7212,10 +7217,36 @@ def test_cross_org_cli_writes_data_and_displays_issues(make_input, tmp_path, mon
         f"  ! org-a: 2026-05 を分析できないため、{blank}（合成のエラーA）\n"
         f"  ! org-b: 2026-05 の支出レポートが無いため、{blank}\n"
         "  ! org-c: 2026-06 の支出レポートがまだ無いため、この組織を分析から外しました\n"
-        f"\n--- 出力 ---\n  数値: {path}\n"
+        f"\n--- 出力 ---\n  画面: {html_path}\n  数値: {path}\n"
     )
     assert main(args) == 0
     assert path.read_bytes() == before
+    assert html_path.read_bytes() == html_before
+
+
+def test_cross_org_cli_html_failure_preserves_both_outputs(
+    make_input, tmp_path, monkeypatch, capsys,
+):
+    """画面を組み立てられなければ、画面と数値の前の成果物を両方残す。"""
+    month = "2026-06"
+    input_dir = make_input(
+        {month: [spend_row("member@x.jp", 1.0)]}, ["member@x.jp,Standard"], month, org="org-a",
+    )
+    output = tmp_path / "reports"
+    paths = [artifact.path(output, month) for artifact in (CROSS_ORG_HTML, CROSS_ORG_DATA)]
+    paths[0].parent.mkdir(parents=True)
+    for path in paths:
+        path.write_text("前の結果\n", encoding="utf-8", newline="\n")
+
+    def fail_rendering(data):
+        raise ValueError("合成の描画エラー")
+
+    monkeypatch.setattr(report.cross_org_html, "_render", fail_rendering)
+    assert main(_cross_org_args(input_dir, output)) == 1
+    captured = capsys.readouterr()
+    assert "合成の描画エラー" in captured.err
+    assert "--- 出力 ---" not in captured.out
+    assert [path.read_text(encoding="utf-8") for path in paths] == ["前の結果\n"] * 2
 
 
 @pytest.mark.parametrize("flags", [[], ["--org", "org-a"], ["--preview"]])
@@ -7243,10 +7274,11 @@ def test_cross_org_cli_all_excluded_preserves_previous_data(
     """残る組織が無ければ注意を表示し、既存ファイルを保持する。"""
     input_dir = make_input({"2026-05": [spend_row("member@x.jp", 1.0)]}, org="org-a")
     output = tmp_path / "reports"
-    path = CROSS_ORG_DATA.path(output, "2026-06")
+    paths = [artifact.path(output, "2026-06") for artifact in (CROSS_ORG_HTML, CROSS_ORG_DATA)]
     if has_previous:
-        path.parent.mkdir(parents=True)
-        path.write_text("前の結果\n", encoding="utf-8", newline="\n")
+        paths[0].parent.mkdir(parents=True)
+        for path in paths:
+            path.write_text("前の結果\n", encoding="utf-8", newline="\n")
 
     assert main(_cross_org_args(input_dir, output)) == 1
     captured = capsys.readouterr()
@@ -7257,9 +7289,9 @@ def test_cross_org_cli_all_excluded_preserves_previous_data(
     assert "--- 出力 ---" not in captured.out
     assert "2026-06 の支出レポートが1か月分そろった組織がありません" in captured.err
     if has_previous:
-        assert path.read_text(encoding="utf-8") == "前の結果\n"
+        assert all(path.read_text(encoding="utf-8") == "前の結果\n" for path in paths)
     else:
-        assert not path.exists()
+        assert not any(path.exists() for path in paths)
 
 
 @pytest.mark.parametrize("has_previous", [False, True])
@@ -7272,17 +7304,18 @@ def test_cross_org_cli_failure_in_later_organization_preserves_data(
     input_dir = make_input(spend, ["member@x.jp,Standard"], month, org="org-a")
     make_input(spend, org="org-b")
     output = tmp_path / "reports"
-    path = CROSS_ORG_DATA.path(output, month)
+    paths = [artifact.path(output, month) for artifact in (CROSS_ORG_HTML, CROSS_ORG_DATA)]
     if has_previous:
-        path.parent.mkdir(parents=True)
-        path.write_text("前の結果\n", encoding="utf-8", newline="\n")
+        paths[0].parent.mkdir(parents=True)
+        for path in paths:
+            path.write_text("前の結果\n", encoding="utf-8", newline="\n")
 
     assert main(_cross_org_args(input_dir, output)) == 1
     assert "org-b:" in capsys.readouterr().err
     if has_previous:
-        assert path.read_text(encoding="utf-8") == "前の結果\n"
+        assert all(path.read_text(encoding="utf-8") == "前の結果\n" for path in paths)
     else:
-        assert not path.exists()
+        assert not any(path.exists() for path in paths)
 
 
 @pytest.mark.parametrize("mode", [[], ["--preview", "--days", "30"]])
@@ -7300,4 +7333,4 @@ def test_analyze_does_not_build_cross_org_data(make_input, tmp_path, monkeypatch
     monkeypatch.setattr(cross_org, "build", unexpected_build)
     rc, output = _run(input_dir, tmp_path, "--month", month, *mode)
     assert rc == 0
-    assert not list(output.rglob("cross-org-data-*.json"))
+    assert not list(output.rglob("cross-org*"))
